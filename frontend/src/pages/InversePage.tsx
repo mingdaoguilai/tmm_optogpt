@@ -50,6 +50,9 @@ export function InversePage({ candidates, candidateDesign, onReviewCandidates, r
   const previewKey = JSON.stringify(previewPayload);
   const [preview, setPreview] = useState<{key:string; data?:DesignPreview; error?:string} | null>(null);
   const previewReady = preview?.key === previewKey && !!preview.data;
+  const needleLimitError = refinement.enabled && (refinement.needle_rounds ?? 0) > 0
+    && (refinement.needle_max_layers ?? 30) < maxLayers
+    ? '插层后总层数上限须大于或等于模型生成层数上限' : '';
   useEffect(() => {
     let disposed = false;
     const timer = window.setTimeout(async () => {
@@ -104,7 +107,7 @@ export function InversePage({ candidates, candidateDesign, onReviewCandidates, r
   }, [job?.id, job?.status]);
 
   const start = async () => {
-    if (!previewReady) return;
+    if (!previewReady || needleLimitError) return;
     setSubmitting(true);
     submittedTarget.current = structuredClone(target);
     setError(null);
@@ -139,10 +142,10 @@ export function InversePage({ candidates, candidateDesign, onReviewCandidates, r
   return (
     <main className="page-shell">
       <div className="page-title">
-        <div><span className="eyebrow">INVERSE DESIGN · V4</span><h1>OptoGPT 逆向设计</h1><p>绘制自定义 R/T 目标，生成候选并可选连续厚度精修。</p></div>
+        <div><span className="eyebrow">INVERSE DESIGN · V4</span><h1>OptoGPT 逆向设计</h1><p>绘制自定义 R/T 目标，生成候选后可精修厚度或尝试针式插层。</p></div>
         <div className="title-actions">
           <button className="secondary-button" disabled={!candidates.length} onClick={onReviewCandidates}>比较 / 采用已保存候选</button>
-          {active ? <button className="danger-button" onClick={() => api.cancelInverseJob(job.id).then(setJob).catch(e => setError(String(e)))}>停止</button> : <button className="primary-button" disabled={submitting || !previewReady} title={targetError} onClick={start}>{submitting ? "提交中…" : "生成候选"}</button>}
+          {active ? <button className="danger-button" onClick={() => api.cancelInverseJob(job.id).then(setJob).catch(e => setError(String(e)))}>停止</button> : <button className="primary-button" disabled={submitting || !previewReady || !!needleLimitError} title={needleLimitError || targetError} onClick={start}>{submitting ? "提交中…" : "生成候选"}</button>}
         </div>
       </div>
 
@@ -154,10 +157,11 @@ export function InversePage({ candidates, candidateDesign, onReviewCandidates, r
       <div className="workspace-grid inverse-grid">
         <section className="panel inverse-controls">
           <div className="panel-heading"><h2>生成设置</h2></div>
-          <RefinementSettingsPanel value={refinement} onChange={onRefinementChange} />
+          <RefinementSettingsPanel value={refinement} onChange={onRefinementChange} materials={materials} />
+          {needleLimitError && <p className="alert error-alert">{needleLimitError}</p>}
           <div className="form-grid two-columns">
             <label>最终保留数量<NumberField value={candidateCount} onChange={(value) => setCandidateCount(value)} min={1} max={100} integer /></label>
-            <label>最大层数<NumberField value={maxLayers} onChange={(value) => setMaxLayers(value)} min={1} max={20} integer /></label>
+            <label>模型生成层数上限<NumberField value={maxLayers} onChange={(value) => setMaxLayers(value)} min={1} max={20} integer /></label>
             <label>随机抽样次数<NumberField value={sampleCount} onChange={setSampleCount} min={200} max={500} integer /></label>
             <label>种子数量<NumberField value={seedCount} onChange={setSeedCount} min={4} max={8} integer /></label>
             <label>Top-k<NumberField value={topK} onChange={setTopK} min={1} max={1000} integer /></label>
@@ -181,7 +185,7 @@ export function InversePage({ candidates, candidateDesign, onReviewCandidates, r
         <section className="panel candidate-preview">
           <div className="panel-heading"><h2>候选预览</h2><span>{candidates.length ? `${candidates.length} 组已验证` : "等待生成"}</span></div>
           {candidates.length === 0 ? <div className="empty-state"><div className="empty-orbit">◎</div><h3>目标准备完成</h3><p>点击“生成候选”后，OptoGPT 将生成多组膜系并交给 TMM 评分。</p></div> :
-            <div className="candidate-list">{candidates.slice(0, 6).map((candidate) => <div className="candidate-card" key={candidate.rank}><div className="rank-badge">#{candidate.rank}</div><div className="candidate-main"><strong>{candidate.layers.map(l=>`${l.material} ${l.thickness_nm.toFixed(3)} nm`).join(" / ")}</strong><span>{candidate.layer_count} 层 · {candidate.total_thickness_nm.toFixed(1)} nm · R MAE {formatPercent(candidate.mae_r)} · T MAE {formatPercent(candidate.mae_t)} · {candidate.sources?.join(" + ")}</span>{candidate.requirement_score!=null && <span>违反要求 {formatPercent(candidate.requirement_score)} · 加权达标 {formatPercent(candidate.pass_rate ?? 0)}</span>}{candidate.refinement && <span>{candidate.refinement.accepted?"连续精修已改善":"保留初始厚度"} · {candidate.refinement.message} · 求值 {candidate.refinement.evaluations}</span>}</div><button className="small-button" onClick={() => onUseCandidate(candidate)}>用于正向设计</button></div>)}</div>}
+            <div className="candidate-list">{candidates.slice(0, 6).map((candidate) => <div className="candidate-card" key={candidate.rank}><div className="rank-badge">#{candidate.rank}</div><div className="candidate-main"><strong>{candidate.layers.map(l=>`${l.material} ${l.thickness_nm.toFixed(3)} nm`).join(" / ")}</strong><span>{candidate.layer_count} 层 · {candidate.total_thickness_nm.toFixed(1)} nm · R MAE {formatPercent(candidate.mae_r)} · T MAE {formatPercent(candidate.mae_t)} · {candidate.sources?.join(" + ")}</span>{candidate.requirement_score!=null && <span>违反要求 {formatPercent(candidate.requirement_score)} · 加权达标 {formatPercent(candidate.pass_rate ?? 0)}</span>}{candidate.refinement && <span>{candidate.refinement.message} · 厚度求值 {candidate.refinement.evaluations}</span>}{candidate.refinement?.needle && <span>针式 · {candidate.refinement.needle.message} · 求值 {candidate.refinement.needle.evaluations}</span>}</div><button className="small-button" onClick={() => onUseCandidate(candidate)}>用于正向设计</button></div>)}</div>}
         </section>
       </div>
     </main>

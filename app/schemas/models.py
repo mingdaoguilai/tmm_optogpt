@@ -210,6 +210,17 @@ class RefinementSettings(BaseModel):
     optimization_step_nm: Literal[2, 5] = 5
     verification_step_nm: Literal[1, 2] = 2
     loss: Literal["linear", "huber"] = "linear"
+    needle_rounds: int = Field(default=0, ge=0, le=5)
+    needle_max_layers: int = Field(default=30, ge=2, le=30)
+    needle_max_evaluations: int = Field(default=320, ge=40, le=2000)
+    needle_materials: List[str] = Field(default_factory=lambda: ["SiO2", "TiO2"], min_length=1, max_length=4)
+
+    @field_validator("needle_materials")
+    @classmethod
+    def validate_needle_materials(cls, materials):
+        if any(not name.strip() for name in materials) or len(set(materials)) != len(materials):
+            raise ValueError("插层材料不能为空或重复")
+        return materials
 
 
 class InverseJobRequest(BaseModel):
@@ -235,6 +246,8 @@ class InverseJobRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_search(self) -> "InverseJobRequest":
+        if self.refinement.enabled and self.refinement.needle_rounds and self.refinement.needle_max_layers < self.max_layers:
+            raise ValueError("针式精修层数上限不能低于模型生成层数上限")
         if self.requirements is None and any(r + t > 1 + 1e-8 for r, t in zip(self.target.reflectance, self.target.transmittance)):
             raise ValueError("Passive target requires R + T <= 1 at every wavelength")
         if any(rule.index > self.max_layers for rule in self.constraints.layers):

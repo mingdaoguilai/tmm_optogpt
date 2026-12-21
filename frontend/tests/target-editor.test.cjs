@@ -115,6 +115,22 @@ test('refinement panel renders all budgets and no-quantization caveat', () => {
   assert.match(markup,/尚未量化/);
 });
 
+test('experimental insertion exposes a separate layer cap and excludes metals from the needle choices', () => {
+  const React = require('react');
+  const {renderToStaticMarkup} = require('react-dom/server');
+  const {RefinementSettingsPanel} = load('components/RefinementSettingsPanel');
+  const value = {...refinement.defaultRefinement,enabled:true,needle_rounds:2};
+  const materials = [{id:'SiO2',label:'SiO2',category:'dielectric',wavelength_min_nm:350,wavelength_max_nm:1100},
+    {id:'Ag',label:'Ag',category:'metal',wavelength_min_nm:350,wavelength_max_nm:1100}];
+  const markup = renderToStaticMarkup(React.createElement(RefinementSettingsPanel, {value,materials,onChange:()=>{}}));
+  assert.match(markup,/插层后总层数上限/);
+  assert.match(markup,/每组针式 TMM 求值预算/);
+  assert.match(markup,/option value="SiO2"/);
+  assert.doesNotMatch(markup,/option value="Ag"/);
+  assert.throws(()=>refinement.validateRefinement({...value,needle_max_layers:31}));
+  assert.throws(()=>refinement.validateRefinement({...value,needle_materials:['SiO2','SiO2']}));
+});
+
 test('PCHIP preserves control points, monotonicity and peak bounds', () => {
   const points = [{ wavelength_nm: 400, value: 0 }, { wavelength_nm: 500, value: 1 }, { wavelength_nm: 650, value: 0.2 }, { wavelength_nm: 1100, value: 0.2 }];
   const samples = editor.interpolatePoints(points, editor.editorWavelengths, 'pchip');

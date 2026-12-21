@@ -56,11 +56,13 @@ def thickness_bounds(layers, constraints):
 
 
 class CachedStack:
-    def __init__(self, layers, grid):
+    def __init__(self, layers, grid, nk_cache=None):
         self.layers, self.grid = layers, grid
         self.request = SimulationRequest(layers=layers, polarization="s")
-        self.nk = {name: material_service.refractive_index(name, grid)
-                   for name in {"Air", "Glass_Substrate", *(layer.material for layer in layers)}}
+        self.nk = {} if nk_cache is None else nk_cache
+        for name in {"Air", "Glass_Substrate", *(layer.material for layer in layers)}:
+            if name not in self.nk:
+                self.nk[name] = material_service.refractive_index(name, grid)
 
     def simulate(self, thicknesses):
         request = self.request.model_copy(update={"layers": [
@@ -77,13 +79,8 @@ class StopRefinement(Exception):
     pass
 
 
-def refine_one(candidate, target, requirements, constraints, settings, seed,
-               deadline, cancelled, progress):
-    """Input candidate has already been evaluated on the shared dense grid."""
-    started = time.monotonic()
-    initial = candidate.model_copy(deep=True)
-    best = candidate.model_copy(deep=True)
-    report = {"accepted": False, "status": "unchanged", "message": "未找到更优连续厚度",
+def refinement_report(initial, settings):
+    return {"accepted": False, "status": "unchanged", "message": "未找到更优连续厚度",
               "evaluations": 0, "starts_completed": 0, "elapsed_s": 0.,
               "optimization_step_nm": settings.optimization_step_nm,
               "verification_step_nm": settings.verification_step_nm,
@@ -93,6 +90,15 @@ def refine_one(candidate, target, requirements, constraints, settings, seed,
                   ("requirement_score", "weighted_mae", "max_violation", "max_deviation", "pass_rate", "mae_r", "mae_t", "max_error", "score")},
               "initial_band_metrics": initial.band_metrics,
               "solver_messages": [], "solver_runs": []}
+
+
+def refine_one(candidate, target, requirements, constraints, settings, seed,
+               deadline, cancelled, progress, *, simulate=CachedStack.simulate):
+    """Input candidate has already been evaluated on the shared dense grid."""
+    started = time.monotonic()
+    initial = candidate.model_copy(deep=True)
+    best = candidate.model_copy(deep=True)
+    report = refinement_report(initial, settings)
     low, high = thickness_bounds(initial.layers, constraints)
     free = high > low
     if not free.any():
@@ -129,7 +135,7 @@ def refine_one(candidate, target, requirements, constraints, settings, seed,
                 raise StopRefinement("evaluation_limit")
             thickness = x0.copy()
             thickness[free] = x
-            physical = coarse.simulate(thickness)
+            physical = simulate(coarse, thickness)
             report['evaluations'] += 1
             error, violation = residual_arrays([physical['R'], physical['T']], objective)
             key = (float((violation * weights).sum() / weights.sum()),
@@ -166,7 +172,7 @@ def refine_one(candidate, target, requirements, constraints, settings, seed,
             report['solver_runs'].append({"success": False, "message": str(error)})
         # Keep a valid partial improvement even when cancelled or out of budget.
         if trial_best is not None:
-            physical = fine.simulate(trial_best)
+            physical = simulate(fine, trial_best)
             proposal = evaluate_candidate(initial.tokens, target, requirements=requirements,
                 layers=[layer.model_copy(update={"thickness_nm": float(d)})
                         for layer, d in zip(initial.layers, trial_best)], grid=fine.grid, physical=physical)
@@ -210,7 +216,11 @@ def refine_candidates(candidates, target, requirements, constraints, settings, s
         result.sources = candidate.sources
         dense.append(result)
     publish(sorted(dense, key=ranking)[:retain_count])
-    deadline = time.monotonic() + settings.time_budget_s
+    start = time.monotonic()
+    deadline = start + settings.time_budget_s
+    use_needles = settings.needle_rounds > 0
+    fixed_deadline = start + settings.time_budget_s * .5 if use_needles else deadline
+    fixed_span = .4 if use_needles else .8
     total = len(selected_tokens)
     done = 0
     for index, candidate in enumerate(dense):
@@ -219,9 +229,24 @@ def refine_candidates(candidates, target, requirements, constraints, settings, s
         if cancelled():
             break
         dense[index] = refine_one(candidate, target, requirements, constraints, settings,
-            (seed + done) % 2**32, deadline, cancelled,
-            lambda fraction, message: progress(.2 + .8 * (done + fraction) / total,
+            (seed + done) % 2**32, fixed_deadline, cancelled,
+            lambda fraction, message: progress(.2 + fixed_span * (done + fraction) / total,
                 f"厚度精修 {done + 1}/{total} · {message}"))
         done += 1
         publish(sorted(dense, key=ranking)[:retain_count])
+    if use_needles:
+        # The topology stage reuses the fixed-topology solver above.
+        from app.services.needle_service import refine_with_needles
+
+        # Give the best refined seeds first access to the remaining shared time.
+        indices = sorted((i for i, candidate in enumerate(dense) if tuple(candidate.tokens) in selected_tokens),
+                         key=lambda i: ranking(dense[i]))
+        for done, index in enumerate(indices):
+            if cancelled():
+                break
+            dense[index] = refine_with_needles(dense[index], target, requirements, constraints,
+                settings, deadline, cancelled,
+                lambda fraction, message: progress(.6 + .4 * (done + fraction) / total,
+                    f"针式精修 {done + 1}/{total} · {message}"))
+            publish(sorted(dense, key=ranking)[:retain_count])
     return sorted(dense, key=ranking)[:retain_count]

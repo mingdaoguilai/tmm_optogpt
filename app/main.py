@@ -77,6 +77,12 @@ def create_inverse_job(request: InverseJobRequest) -> dict:
             detail=f"OptoGPT checkpoint not found at {optogpt_service.model_path}",
         )
     try:
+        if request.refinement.enabled and request.refinement.needle_rounds:
+            available = {item['id'] for item in material_service.list_materials()
+                         if item['category'] == 'dielectric' and
+                         item['wavelength_min_nm'] <= 400 and item['wavelength_max_nm'] >= 1100}
+            if not set(request.refinement.needle_materials) <= available:
+                raise ValueError("插层材料必须是覆盖 400–1100 nm 的介质材料")
         if request.requirements is not None:
             prepare_design(request.target, request.requirements, request.reference_layers)
         if optogpt_service.loaded:

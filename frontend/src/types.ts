@@ -108,6 +108,14 @@ export interface Candidate {
     initial_metrics: { requirement_score: number; weighted_mae: number; pass_rate: number; max_deviation?: number; max_violation?: number; mae_r?: number; mae_t?: number; max_error?: number; score?: number };
     initial_band_metrics?: BandMetric[];
     solver_messages: string[];
+    needle?: {
+      accepted: boolean; status: string; message: string; evaluations: number; elapsed_s: number;
+      baseline_layers: number; baseline_requirement_score: number; baseline_weighted_mae: number;
+      baseline_structure?: Layer[];
+      baseline_max_violation: number; error?: string;
+      rounds: { material:string; index:number; split_nm:number|null; probe_slope:number;
+        trial_thickness_nm:number; before_layers:number; after_layers:number; requirement_score:number }[];
+    };
   } | null;
   requirement_score?: number | null;
   weighted_mae?: number | null;
@@ -175,6 +183,10 @@ export interface RefinementSettings {
   enabled: boolean; candidate_count: number; starts: number; max_evaluations: number;
   time_budget_s: number; perturbation: number; optimization_step_nm: 2 | 5;
   verification_step_nm: 1 | 2; loss: "linear" | "huber";
+  needle_rounds?: number;
+  needle_max_layers?: number;
+  needle_max_evaluations?: number;
+  needle_materials?: string[];
 }
 
 export interface BandMetric {

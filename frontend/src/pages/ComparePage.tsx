@@ -4,7 +4,7 @@ import {CandidateMetrics,BandMetrics} from '../components/CandidateMetrics';
 import type {Candidate,CandidateReview,DesignRequirements,TargetSpectrum} from '../types';
 import {api} from '../api';
 import {defaultRequirements} from '../designRequirements';
-import {downloadText} from '../utils';
+import {downloadText,formatPercent} from '../utils';
 import {fingerprint,initialCandidate,spectrumCsv,structureCsv} from '../workflow';
 
 interface Props {
@@ -71,6 +71,12 @@ export function ComparePage({candidates,target,requirements,onUseCandidate,onExp
           {initial&&<p className="workflow-structure">初值：{layers(initial)}</p>}
           <p className="workflow-structure">当前：{layers(c)}</p>
           {c.refinement&&<p className="search-help">{c.refinement.message} · 求值 {c.refinement.evaluations} · 已尝试起点 {c.refinement.starts_completed} · {c.refinement.elapsed_s.toFixed(1)} s。连续解尚未工艺量化。</p>}
+          {c.refinement?.needle && <details className="search-options">
+            <summary>针式精修 · {c.refinement.needle.baseline_layers} → {c.layer_count} 层 · {c.refinement.needle.message}</summary>
+            <p>固定拓扑基线 → 当前平均超差 {formatPercent(c.refinement.needle.baseline_requirement_score)} → {formatPercent(c.requirement_score ?? 0)} · 最大超差 {formatPercent(c.refinement.needle.baseline_max_violation)} → {formatPercent(c.max_violation ?? 0)}。针式求值 {c.refinement.needle.evaluations} 次，{c.refinement.needle.elapsed_s.toFixed(1)} s。</p>
+            {c.refinement.needle.rounds.map((step,i)=><p key={i}>第 {i+1} 轮 · {step.material} · {step.split_nm===null?`前 ${step.index} 层后插入`:`第 ${step.index+1} 层内拆分`} · {step.before_layers} → {step.after_layers} 层</p>)}
+            {c.refinement.needle.error && <p>{c.refinement.needle.error}</p>}
+          </details>}
           <details><summary>原始模型token与停止信息</summary><p className="workflow-structure">{c.tokens.join(' / ')}</p>{c.refinement?.solver_messages.map((m,i)=><p key={i}>{m}</p>)}</details>
           <div className="workflow-actions">
             <button className="small-button" onClick={()=>downloadText(`candidate-${c.rank}-current-layers.csv`,structureCsv(c),'text/csv')}>当前厚度 CSV</button>

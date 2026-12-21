@@ -46,7 +46,10 @@ def review_candidate(request):
             layers = [Layer.model_validate(layer) for layer in report['initial_layers']]
         except (KeyError, TypeError) as error:
             raise ValueError("精修初始厚度记录不完整，不能复算初值") from error
-        if not layers or [l.material for l in layers] != [l.material for l in candidate.layers]:
+        needle = report.get('needle')
+        topology_changed = isinstance(needle, dict) and needle.get('accepted') is True
+        if not layers or (not topology_changed and
+                [l.material for l in layers] != [l.material for l in candidate.layers]):
             raise ValueError("精修前后材料序列不一致")
         initial = evaluate_candidate(candidate.tokens, target, requirements=requirements, layers=layers, grid=grid)
         initial.rank, initial.sources = candidate.rank, candidate.sources
@@ -55,6 +58,14 @@ def review_candidate(request):
             initial_simulation=initial.simulation.model_dump(), initial_band_metrics=initial.band_metrics,
             initial_metrics={name: getattr(initial, name) for name in ('requirement_score', 'weighted_mae',
                 'max_deviation', 'max_violation', 'pass_rate', 'mae_r', 'mae_t', 'max_error', 'score')})
+        if isinstance(needle, dict) and needle.get('baseline_structure'):
+            baseline_layers = [Layer.model_validate(layer) for layer in needle['baseline_structure']]
+            baseline = evaluate_candidate(candidate.tokens, target, requirements=requirements,
+                layers=baseline_layers, grid=grid)
+            report['needle'] = {**needle, "baseline_layers": baseline.layer_count,
+                "baseline_requirement_score": baseline.requirement_score,
+                "baseline_weighted_mae": baseline.weighted_mae,
+                "baseline_max_violation": baseline.max_violation}
         current.refinement = report
     return {"current": current.model_dump(), "initial": initial.model_dump() if initial else None,
             "conditions": SimulationRequest(layers=current.layers, polarization='s', wavelength_step_nm=2).model_dump(),
