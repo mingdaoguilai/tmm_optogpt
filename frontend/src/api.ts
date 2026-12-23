@@ -6,9 +6,30 @@ import type {
   SimulationResult,
   TargetSpectrum,
   DesignRequirements, ManufacturingConstraints, DesignPreview, Layer,
-  RefinementSettings,
+  RefinementSettings, LongStackOptions,
   Candidate, CandidateReview, CandidateVerification, CandidateVerificationRequest,
 } from "./types";
+
+export interface InverseJobPayload {
+  refinement?: RefinementSettings;
+  requirements?: DesignRequirements;
+  constraints?: ManufacturingConstraints;
+  reference_layers?: Layer[];
+  target: TargetSpectrum;
+  candidate_count: number;
+  max_layers: number;
+  top_k: number;
+  temperatures: number[];
+  top_p: number;
+  sample_count: number;
+  seed_count: number;
+  include_greedy: boolean;
+  beam_width: number;
+  length_penalty: number;
+  seed: number;
+  reflectance_weight: number;
+  transmittance_weight: number;
+}
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -43,26 +64,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(simulation),
     }),
-  createInverseJob: (payload: {
-    refinement?: RefinementSettings;
-    requirements?: DesignRequirements;
-    constraints?: ManufacturingConstraints;
-    reference_layers?: Layer[];
-    target: TargetSpectrum;
-    candidate_count: number;
-    max_layers: number;
-    top_k: number;
-    temperatures: number[];
-    top_p: number;
-    sample_count: number;
-    seed_count: number;
-    include_greedy: boolean;
-    beam_width: number;
-    length_penalty: number;
-    seed: number;
-    reflectance_weight: number;
-    transmittance_weight: number;
-  }) =>
+  createInverseJob: (payload: InverseJobPayload) =>
     request<InverseJob>("/api/inverse/jobs", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -70,4 +72,8 @@ export const api = {
   inverseJob: (id: string) => request<InverseJob>(`/api/inverse/jobs/${id}`),
   cancelInverseJob: (id: string) =>
     request<InverseJob>(`/api/inverse/jobs/${id}`, { method: "DELETE" }),
+  createLongStackJob: (payload: { design: InverseJobPayload; options: LongStackOptions; initial_layers: Layer[] }) =>
+    request<InverseJob>('/api/long-stack/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  longStackJob: (id: string) => request<InverseJob>(`/api/long-stack/jobs/${id}`),
+  cancelLongStackJob: (id: string) => request<InverseJob>(`/api/long-stack/jobs/${id}`, { method: 'DELETE' }),
 };

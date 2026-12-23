@@ -99,7 +99,21 @@ export interface CandidateDesignSnapshot {
   model_target: TargetSpectrum; requirements: DesignRequirements; constraints: ManufacturingConstraints; reference_layers: Layer[];
 }
 
+export interface LongStackOptions {
+  seed_source: 'current_stack' | 'optogpt';
+  max_layers: number; max_total_thickness_nm: number; max_evaluations: number; time_budget_s: number;
+  needle_materials: string[]; gradual_evolution: boolean;
+}
+
+export interface LongStackVersion {
+  candidate_id: string; seed_id: string; parent_id: string | null;
+  origin: 'seed' | 'fixed' | 'best'; source: LongStackOptions['seed_source'];
+  status?: string | null; needle_status?: string | null; evolution_status?: string | null;
+  evaluations?: number; evaluation_limit?: number; audits?: number;
+}
+
 export interface Candidate {
+  long_stack?: LongStackVersion | null;
   refinement?: {
     accepted: boolean; status: string; message: string;
     evaluations: number; starts_completed: number; elapsed_s: number;
@@ -155,6 +169,8 @@ export interface HealthResponse {
 
 export interface InverseJob {
   id: string;
+  mode?: 'long_stack';
+  budget?: { used: number; limit: number; audits: number };
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
   stage: string;
   message: string;

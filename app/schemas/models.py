@@ -267,7 +267,55 @@ class InverseJobRequest(BaseModel):
         return self
 
 
+class LongStackOptions(BaseModel):
+    seed_source: Literal['current_stack', 'optogpt'] = 'current_stack'
+    max_layers: int = Field(default=50, ge=2, le=50)
+    max_total_thickness_nm: float = Field(default=10000, gt=0, le=1_000_000, allow_inf_nan=False)
+    max_evaluations: int = Field(default=6000, ge=100, le=12000)
+    time_budget_s: float = Field(default=180, ge=1, le=3600, allow_inf_nan=False)
+    needle_materials: List[str] = Field(default_factory=lambda: ['SiO2', 'TiO2'], min_length=1, max_length=4)
+    gradual_evolution: bool = True
+
+    @field_validator('needle_materials')
+    @classmethod
+    def validate_materials(cls, materials):
+        return RefinementSettings.validate_needle_materials(materials)
+
+
+class LongStackJobRequest(BaseModel):
+    design: InverseJobRequest
+    options: LongStackOptions = Field(default_factory=LongStackOptions)
+    initial_layers: List[Layer] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode='after')
+    def validate_seed(self):
+        cap = self.options.max_layers
+        if self.options.seed_source == 'current_stack':
+            if not 1 <= len(self.initial_layers) <= cap or any(not layer.coherent for layer in self.initial_layers):
+                raise ValueError('正向初值须包含 1 层至搜索层数上限的相干薄膜')
+            if sum(layer.thickness_nm for layer in self.initial_layers) > self.options.max_total_thickness_nm:
+                raise ValueError('初值总厚度超过搜索上限')
+        elif self.design.max_layers > cap:
+            raise ValueError('长膜系上限不能低于模型种子层数上限')
+        return self
+
+
+class LongStackVersion(BaseModel):
+    candidate_id: str
+    seed_id: str
+    parent_id: Optional[str] = None
+    origin: Literal['seed', 'fixed', 'best']
+    source: Literal['current_stack', 'optogpt']
+    status: Optional[str] = None
+    needle_status: Optional[str] = None
+    evolution_status: Optional[str] = None
+    evaluations: int = 0
+    evaluation_limit: int = 0
+    audits: int = 0
+
+
 class CandidateResult(BaseModel):
+    long_stack: Optional[LongStackVersion] = None
     refinement: Optional[dict] = None
     rank: int = 0
     sources: List[str] = Field(default_factory=list)
@@ -311,7 +359,7 @@ class CandidateVerificationRequest(BaseModel):
     simulation: SimulationRequest
     target: TargetSpectrum
     requirements: DesignRequirements
-    evaluation_wavelengths_nm: List[float] = Field(min_length=2, max_length=12000)
+    evaluation_wavelengths_nm: List[float] = Field(min_length=2, max_length=13000)
 
     @field_validator("evaluation_wavelengths_nm")
     @classmethod
@@ -351,7 +399,9 @@ class AdoptedCandidate(BaseModel):
 
 
 class ProjectDocument(BaseModel):
-    schema_version: Literal[1, 2, 3, 4] = 4
+    schema_version: Literal[1, 2, 3, 4, 5] = 4
+    inverse_mode: Literal['optogpt', 'long_stack'] = 'optogpt'
+    long_stack_options: LongStackOptions = Field(default_factory=LongStackOptions)
     name: str = "Untitled project"
     simulation: SimulationRequest
     target: Optional[TargetSpectrum] = None

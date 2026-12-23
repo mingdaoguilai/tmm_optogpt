@@ -39,6 +39,7 @@ def review_candidate(request):
     current = evaluate_candidate(candidate.tokens, target, requirements=requirements,
         layers=candidate.layers, grid=grid)
     current.rank, current.sources = candidate.rank, candidate.sources
+    current.long_stack = candidate.long_stack
     initial = None
     report = candidate.refinement
     if report:

@@ -24,6 +24,17 @@ def refinement_grid(target, requirements, step):
         [x for b in requirements.bands for x in (b.start_nm, b.end_nm)])))
 
 
+def long_stack_search_grid(target, requirements, step):
+    """Keep all target knots in narrow scored bands and endpoints on the search grid."""
+    knots = np.asarray(target.wavelengths_nm)
+    grid = np.arange(400., 1100.1, step)
+    for band in requirements.bands:
+        grid = np.union1d(grid, [band.start_nm, band.end_nm])
+        if band.kind != 'ignore' and band.end_nm - band.start_nm <= 20:
+            grid = np.union1d(grid, knots[(band.start_nm <= knots) & (knots <= band.end_nm)])
+    return grid
+
+
 def select_diverse(candidates, count):
     selected, seen = [], set()
     for candidate in sorted(candidates, key=ranking):
@@ -93,7 +104,8 @@ def refinement_report(initial, settings):
 
 
 def refine_one(candidate, target, requirements, constraints, settings, seed,
-               deadline, cancelled, progress, *, simulate=CachedStack.simulate):
+               deadline, cancelled, progress, *, simulate=CachedStack.simulate, max_total_thickness_nm=None,
+               optimization_grid=None):
     """Input candidate has already been evaluated on the shared dense grid."""
     started = time.monotonic()
     initial = candidate.model_copy(deep=True)
@@ -105,7 +117,8 @@ def refine_one(candidate, target, requirements, constraints, settings, seed,
         report.update(status="locked", message="所有厚度已锁定，无可优化变量")
         best.refinement = report
         return best
-    grid = refinement_grid(target, requirements, settings.optimization_step_nm)
+    grid = (refinement_grid(target, requirements, settings.optimization_step_nm)
+            if optimization_grid is None else optimization_grid)
     coarse = CachedStack(initial.layers, grid)
     fine = CachedStack(initial.layers, np.asarray(initial.simulation.wavelengths_nm))
     objective = objective_arrays(target, requirements, grid)
@@ -140,13 +153,18 @@ def refine_one(candidate, target, requirements, constraints, settings, seed,
             error, violation = residual_arrays([physical['R'], physical['T']], objective)
             key = (float((violation * weights).sum() / weights.sum()),
                    float((error * weights).sum() / weights.sum()))
-            if key < trial_key:
+            excess = (0. if max_total_thickness_nm is None else
+                      max(0., float(thickness.sum()) - max_total_thickness_nm))
+            if not excess and key < trial_key:
                 trial_key, trial_best = key, thickness.copy()
             progress(report['evaluations'] / settings.max_evaluations,
                      f"起点 {start + 1}/{settings.starts} · TMM求值 {report['evaluations']}/{settings.max_evaluations}")
             delta = np.array([physical['R'], physical['T']]) - objective['values']
             signed = np.where(objective['kinds'] == 0, np.sign(delta), 1.)
-            return (signed * violation * np.sqrt(weights)).ravel()
+            residuals = (signed * violation * np.sqrt(weights)).ravel()
+            if max_total_thickness_nm is not None:
+                residuals = np.append(residuals, excess / max_total_thickness_nm * np.sqrt(weights.sum()))
+            return residuals
 
         try:
             checkpoint()

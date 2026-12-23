@@ -4,7 +4,7 @@ import { ComparePage } from "./pages/ComparePage";
 import { ForwardPage } from "./pages/ForwardPage";
 import { InversePage } from "./pages/InversePage";
 import { MaterialsPage } from "./pages/MaterialsPage";
-import type { Candidate, CandidateDesignSnapshot, DesignRequirements, ManufacturingConstraints, HealthResponse, Material, PageId, SimulationRequest, TargetEditorState, TargetSpectrum } from "./types";
+import type { Candidate, CandidateDesignSnapshot, DesignRequirements, LongStackOptions, ManufacturingConstraints, HealthResponse, Material, PageId, SimulationRequest, TargetEditorState, TargetSpectrum } from "./types";
 import { createTarget, downloadText } from "./utils";
 import { editorFromSpectrum, editorToSpectrum, validateEditor } from "./targetEditor";
 import { defaultConstraints, defaultRequirements, validateSettings } from "./designRequirements";
@@ -33,6 +33,25 @@ const initialSimulation: SimulationRequest = {
 };
 
 const draftKey = "optiforge-draft-v2";
+const defaultLongStackOptions: LongStackOptions = {
+  seed_source: 'current_stack', max_layers: 50, max_total_thickness_nm: 10000,
+  max_evaluations: 6000, time_budget_s: 180, needle_materials: ['SiO2', 'TiO2'], gradual_evolution: true,
+};
+
+function restoreLongStackOptions(saved?: Partial<LongStackOptions> | null): LongStackOptions {
+  const options = {...defaultLongStackOptions, ...saved};
+  const materials = options.needle_materials;
+  if (!['current_stack', 'optogpt'].includes(options.seed_source)
+      || !Number.isInteger(options.max_layers) || options.max_layers < 2 || options.max_layers > 50
+      || !Number.isFinite(options.max_total_thickness_nm) || options.max_total_thickness_nm <= 0 || options.max_total_thickness_nm > 1000000
+      || !Number.isInteger(options.max_evaluations) || options.max_evaluations < 100 || options.max_evaluations > 12000
+      || !Number.isFinite(options.time_budget_s) || options.time_budget_s < 1 || options.time_budget_s > 3600
+      || !Array.isArray(materials) || materials.length < 1 || materials.length > 4
+      || new Set(materials).size !== materials.length || materials.some(name=>typeof name !== 'string' || !name.trim())
+      || typeof options.gradual_evolution !== 'boolean') return structuredClone(defaultLongStackOptions);
+  return options;
+}
+
 export default function App() {
   const [restored, setRestored] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -40,6 +59,9 @@ export default function App() {
   const [requirements, setRequirements] = useState<DesignRequirements>(()=>structuredClone(defaultRequirements));
   const [constraints, setConstraints] = useState<ManufacturingConstraints>(()=>structuredClone(defaultConstraints));
   const [refinement, setRefinement] = useState<RefinementSettings>(()=>structuredClone(defaultRefinement));
+  const [mode, setMode] = useState<'optogpt' | 'long_stack'>('optogpt');
+  const [longOptions, setLongOptions] = useState<LongStackOptions>(() => structuredClone(defaultLongStackOptions));
+  const [candidatesReady, setCandidatesReady] = useState(false);
   const [candidateRequirements, setCandidateRequirements] = useState<DesignRequirements | null>(null);
   const [candidateDesign, setCandidateDesign] = useState<CandidateDesignSnapshot | null>(null);
   const [adoption,setAdoption]=useState<AdoptedCandidate|null>(null);
@@ -78,6 +100,8 @@ export default function App() {
           validateSettings(r,c); setRequirements(r); setConstraints(c);
           const refinement = saved.refinement_settings ?? structuredClone(defaultRefinement);
           validateRefinement(refinement); setRefinement(refinement);
+          setMode(saved.inverse_mode === 'long_stack' ? 'long_stack' : 'optogpt');
+          setLongOptions(restoreLongStackOptions(saved.long_stack_options));
           setCandidateRequirements(saved.candidate_requirements ?? null); setCandidateDesign(saved.candidate_design_snapshot ?? null);
           setAdoption(saved.adopted_candidate ?? null); setVerification(saved.forward_verification ?? null);
           setTargetEditor(editor); setTarget(editorToSpectrum(editor));
@@ -93,7 +117,8 @@ export default function App() {
     if (!restored) return;
     try { localStorage.setItem(draftKey, JSON.stringify(projectDocument())); }
     catch { setNotice("草稿存储空间不足，请手动保存项目"); }
-  }, [restored, projectName, simulation, target, targetEditor, requirements, constraints, refinement, candidateRequirements, candidateDesign, candidates, candidateTarget, adoption, verification]);
+  }, [restored, projectName, simulation, target, targetEditor, requirements, constraints, refinement, mode, longOptions, candidateRequirements, candidateDesign, candidates, candidateTarget, adoption, verification]);
+  useEffect(() => { if (page === 'compare') setCandidatesReady(false); }, [page, candidatesReady]);
   const editTarget = (editor: TargetEditorState) => {
     setTargetEditor(editor); setTarget(editorToSpectrum(editor)); setDirty(true);
   };
@@ -107,8 +132,9 @@ export default function App() {
     setNotice(`已采用${variant==='initial'?'精修初值':'当前实际厚度'}：法向s偏振、500000 nm 非相干玻璃基底；可在正向页按原考核网格复核`);
     setPage("forward");
   };
-  const projectDocument=()=>({schema_version:4,name:projectName,simulation,target,target_editor:targetEditor,
+  const projectDocument=()=>({schema_version:5,name:projectName,simulation,target,target_editor:targetEditor,
     design_requirements:requirements,manufacturing_constraints:constraints,refinement_settings:refinement,
+    inverse_mode:mode,long_stack_options:longOptions,
     candidate_requirements:candidateRequirements,candidate_design_snapshot:candidateDesign,candidates,
     candidate_target:candidateTarget,adopted_candidate:adoption,forward_verification:verification});
   const saveProject = () => { downloadText("thin-film-project.json", JSON.stringify(projectDocument(), null, 2)); setDirty(false); };
@@ -123,6 +149,9 @@ export default function App() {
       validateEditor(editor);
       validateSettings(project.design_requirements, project.manufacturing_constraints);
       validateRefinement(project.refinement_settings); setRefinement(project.refinement_settings);
+      setMode(project.inverse_mode === 'long_stack' ? 'long_stack' : 'optogpt');
+      setLongOptions(restoreLongStackOptions(project.long_stack_options));
+      setCandidatesReady(false);
       sessionStorage.removeItem('optiforge-inverse');
       setProjectRevision(value => value + 1);
       setProjectName(project.name ?? "导入项目");
@@ -150,15 +179,20 @@ export default function App() {
     <div className="app-layout">
       <aside className="sidebar">
         <div className="brand" title={health?.project_root}><div className="brand-mark"><span /><span /><span /></div><div><strong>OptiForge · V4</strong><small>TMM + OptoGPT · {health?.version ?? "连接中"}</small></div></div>
-        <nav>{nav.map((item) => <button key={item.id} className={page === item.id ? "active" : ""} onClick={() => setPage(item.id)}><span className="nav-icon">{item.icon}</span><span>{item.label}<small>{item.caption}</small></span></button>)}</nav>
-        <div className="sidebar-note"><span className={health?.optogpt.model_present ? "online-dot" : "offline-dot"} /><div><strong>{health?.optogpt.model_present ? "计算核心就绪" : "模型未找到"}</strong><small>{health?.optogpt.device ?? "正在连接后端"}</small></div></div>
+        <nav aria-label="工作台页面">{nav.map((item) => {
+          const highlight = item.id === 'compare' && candidatesReady && page !== 'compare';
+          return <button key={item.id} className={page === item.id ? 'active' : highlight ? 'candidates-ready' : ''}
+            aria-current={page === item.id ? 'page' : undefined} aria-label={highlight ? `候选比较，有 ${candidates.length} 组新候选` : undefined}
+            onClick={() => setPage(item.id)}><span className="nav-icon">{item.icon}</span><span>{item.label}<small>{highlight ? `${item.caption} 新` : item.caption}</small></span></button>;
+        })}</nav>
+        <div className="sidebar-note"><span className={health ? "online-dot" : "offline-dot"} /><div><strong>{health ? "计算核心就绪" : "正在连接后端"}</strong><small>{health?.optogpt.model_present ? health.optogpt.device : health ? 'OptoGPT 模型未找到' : 'TMM'}</small></div></div>
       </aside>
       <div className="main-column">
         <header className="topbar"><div className="project-name"><span>项目</span><input value={projectName} onChange={(event) => { setProjectName(event.target.value); setDirty(true); }} /></div><div className="topbar-actions"><button onClick={() => projectInput.current?.click()}>打开</button><input ref={projectInput} hidden type="file" accept=".json,application/json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void loadProject(file); event.target.value = ""; }} /><button onClick={saveProject}>{dirty ? "保存 · 有修改" : "保存"}</button><button disabled={!history.length} onClick={() => { setSimulation(history[history.length-1]); setHistory(history.slice(0,-1)); setDirty(true); }}>撤销</button><div className="divider" /><span className="engine-status"><i className={health ? "ready" : ""} />{health?.optogpt.cuda_available ? `CUDA ${health.optogpt.cuda_version}` : "CPU"}</span></div></header>
         {notice && <div className="notice-bar" role="status">{notice}<button onClick={() => setNotice("")}>×</button></div>}
         {appError && <div className="global-error" onClick={() => setAppError(null)}>{appError}<span>×</span></div>}
         <div hidden={page !== "forward"}><ForwardPage adoption={adoption} verification={verification} onVerification={value=>{setVerification(value);setDirty(true);}} onCompare={()=>setPage('compare')} request={simulation} materials={materials} onRequestChange={editSimulation} /></div>
-        <div hidden={page !== "inverse"}><InversePage key={projectRevision} candidates={candidates} candidateDesign={candidateDesign} onReviewCandidates={()=>setPage('compare')} refinement={refinement} onRefinementChange={value=>{setRefinement(value);setDirty(true);}} target={target} editor={targetEditor} onEditorChange={editTarget} requirements={requirements} onRequirementsChange={value=>{setRequirements(value);setDirty(true);}} constraints={constraints} onConstraintsChange={value=>{setConstraints(value);setDirty(true);}} referenceLayers={simulation.layers} materials={materials} onCandidatesChange={(values, snapshot, rules, design) => { setCandidates(values); setCandidateTarget(snapshot); setCandidateRequirements(rules ?? null); setCandidateDesign(design ?? null); setDirty(true); }} onUseCandidate={useCandidate} /></div>
+        <div hidden={page !== "inverse"}><InversePage key={projectRevision} mode={mode} onModeChange={value=>{setMode(value);setDirty(true);}} longOptions={longOptions} onLongOptionsChange={value=>{setLongOptions(value);setDirty(true);}} onCandidatesReady={()=>setCandidatesReady(true)} refinement={refinement} onRefinementChange={value=>{setRefinement(value);setDirty(true);}} target={target} editor={targetEditor} onEditorChange={editTarget} requirements={requirements} onRequirementsChange={value=>{setRequirements(value);setDirty(true);}} constraints={constraints} onConstraintsChange={value=>{setConstraints(value);setDirty(true);}} referenceLayers={simulation.layers} materials={materials} onCandidatesChange={(values, snapshot, rules, design) => { setCandidates(values); setCandidateTarget(snapshot); setCandidateRequirements(rules ?? null); setCandidateDesign(design ?? null); setDirty(true); }} /></div>
         <div hidden={page !== "compare"}><ComparePage candidates={candidates} target={candidateTarget ?? target} requirements={candidateRequirements} onUseCandidate={useCandidate} onCandidateReviewed={(source,updated)=>{setCandidates(old=>replaceReviewedCandidate(old,source,updated));setDirty(true);}} onExportDesign={()=>downloadText('optogpt-design-package.json',JSON.stringify(projectDocument(),null,2))} /></div>
         {page === "materials" && <MaterialsPage materials={materials} />}
       </div>

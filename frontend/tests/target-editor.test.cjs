@@ -125,8 +125,9 @@ test('experimental insertion exposes a separate layer cap and excludes metals fr
   const markup = renderToStaticMarkup(React.createElement(RefinementSettingsPanel, {value,materials,onChange:()=>{}}));
   assert.match(markup,/插层后总层数上限/);
   assert.match(markup,/每组针式 TMM 求值预算/);
-  assert.match(markup,/option value="SiO2"/);
-  assert.doesNotMatch(markup,/option value="Ag"/);
+  assert.match(markup,/<input type="checkbox" checked=""\/><span>SiO2<\/span>/);
+  assert.doesNotMatch(markup,/<span>Ag<\/span>/);
+  assert.doesNotMatch(markup,/multiple=""/);
   assert.throws(()=>refinement.validateRefinement({...value,needle_max_layers:31}));
   assert.throws(()=>refinement.validateRefinement({...value,needle_materials:['SiO2','SiO2']}));
 });

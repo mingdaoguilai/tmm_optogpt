@@ -80,10 +80,12 @@ class StopNeedleSearch(Exception):
 
 
 def refine_with_needles(candidate, target, requirements, constraints, settings, deadline,
-                        cancelled=lambda: False, progress=lambda *_: None):
+                        cancelled=lambda: False, progress=lambda *_: None, *,
+                        simulate_stack=None, max_total_thickness_nm=None, optimization_grid=None):
     """Expand a seed on the coarse grid, accepting only dense-grid improvements."""
     started = time.monotonic()
-    coarse_grid = refinement_grid(target, requirements, settings.optimization_step_nm)
+    coarse_grid = (refinement_grid(target, requirements, settings.optimization_step_nm)
+                   if optimization_grid is None else optimization_grid)
     fine_grid = np.asarray(candidate.simulation.wavelengths_nm)
     objective = objective_arrays(target, requirements, coarse_grid)
     budget = settings.needle_max_evaluations
@@ -106,7 +108,7 @@ def refine_with_needles(candidate, target, requirements, constraints, settings, 
         checkpoint()
         evaluations += 1
         progress(evaluations / budget, f"TMM 求值 {evaluations}/{budget}")
-        return stack.simulate(thicknesses)
+        return (simulate_stack or CachedStack.simulate)(stack, thicknesses)
 
     def physical(layers, grid):
         checkpoint()
@@ -124,6 +126,10 @@ def refine_with_needles(candidate, target, requirements, constraints, settings, 
             checkpoint()
             if best.pass_rate == 1 and best.max_violation <= SCORE_EPSILON:
                 stop = 'target_met'
+                break
+            if (max_total_thickness_nm is not None and
+                    best.total_thickness_nm + constraints.min_thickness_nm > max_total_thickness_nm):
+                stop = 'no_feasible_sites'
                 break
             sites = [(site, site.materials(best.layers, settings.needle_materials))
                      for site in insertion_sites(best.layers, constraints, settings.needle_max_layers)]
@@ -182,7 +188,8 @@ def refine_with_needles(candidate, target, requirements, constraints, settings, 
                     local = settings.model_copy(update={"starts": 1, "max_evaluations": min(
                         settings.max_evaluations, share - 1)})
                     refined = refine_one(trial, target, requirements, constraints, local, 0,
-                        deadline, cancelled, lambda *_: None, simulate=simulate)
+                        deadline, cancelled, lambda *_: None, simulate=simulate,
+                        max_total_thickness_nm=max_total_thickness_nm, optimization_grid=optimization_grid)
                     if significant_improvement(refined, best):
                         best, winning_event = refined, event
             finally:

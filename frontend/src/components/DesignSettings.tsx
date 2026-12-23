@@ -7,16 +7,17 @@ type Props = {
   requirements: DesignRequirements; onRequirementsChange: (r: DesignRequirements) => void;
   constraints: ManufacturingConstraints; onConstraintsChange: (c: ManufacturingConstraints) => void;
   referenceLayers: Layer[]; materials: Material[];
-  preview?: DesignPreview; pending: boolean; error?: string;
+  preview?: DesignPreview; pending: boolean; error?: string; modelInputEnabled?: boolean;
 };
 const pct = (v: number) => Number((v * 100).toFixed(4));
 
-export function DesignSettings({requirements: r, onRequirementsChange: setR, constraints: c, onConstraintsChange: setC, referenceLayers, materials, preview, pending, error}: Props) {
+export function DesignSettings({requirements: r, onRequirementsChange: setR, constraints: c, onConstraintsChange: setC, referenceLayers, materials, preview, pending, error, modelInputEnabled = true}: Props) {
   const [vocabulary, setVocabulary] = useState<Record<string, number[]> | null>(null);
   const [loading, setLoading] = useState(false);
   const [vocabularyError, setVocabularyError] = useState("");
   const band = (index: number, patch: Partial<SpectralBand>) => setR({...r, bands:r.bands.map((b,i) => i === index ? {...b,...patch} : b)});
-  const materialNames = vocabulary ? Object.keys(vocabulary).sort() : materials.filter(m => m.category !== "alternate" && m.category !== "substrate" && m.id !== "Air").map(m => m.id);
+  const materialNames = vocabulary && modelInputEnabled ? Object.keys(vocabulary).sort() : materials.filter(m => m.category !== 'substrate'
+    && (!modelInputEnabled || m.category !== 'alternate') && m.id !== 'Air').map(m => m.id);
   return <section className="panel design-settings">
     <div className="panel-heading"><h2>设计要求与工艺边界</h2><span>第四版 · 第二阶段</span></div>
     <div className="spectrum-editor-body">
@@ -24,14 +25,14 @@ export function DesignSettings({requirements: r, onRequirementsChange: setR, con
         <label className="editor-check"><input type="checkbox" checked={r.enabled_r} onChange={e => setR({...r,enabled_r:e.target.checked})} />考核 R</label>
         <label className="editor-check"><input type="checkbox" checked={r.enabled_t} onChange={e => setR({...r,enabled_t:e.target.checked})} />考核 T</label>
         <label>考核范围<select value={r.scope} onChange={e => setR({...r,scope:e.target.value as "full"|"bands"})}><option value="full">全波段（允许局部覆盖）</option><option value="bands">仅考核下列波段</option></select></label>
-        <label>未指定部分的模型补全<select value={r.completion} onChange={e => setR({...r,completion:e.target.value as "no_absorption"|"reference"})}><option value="no_absorption">明确采用无吸收互补</option><option value="reference">正向页当前膜系作参考</option></select></label>
+        {modelInputEnabled && <label>未指定部分的模型补全<select value={r.completion} onChange={e => setR({...r,completion:e.target.value as "no_absorption"|"reference"})}><option value="no_absorption">采用无吸收互补</option><option value="reference">正向页当前膜系作参考</option></select></label>}
       </div>
       <div className="form-grid three-columns">
         <label>R 通道权重<NumberField value={r.weight_r} min={0} max={1000} onChange={weight_r => setR({...r,weight_r})} /></label>
         <label>T 通道权重<NumberField value={r.weight_t} min={0} max={1000} onChange={weight_t => setR({...r,weight_t})} /></label>
         <label>全波段曲线容差<NumberField value={pct(r.tolerance)} unit="百分点" min={0} max={100} step={0.5} onChange={v => setR({...r,tolerance:v/100})} /></label>
       </div>
-      <p className="search-help">权重为0或未启用的通道不评分；仅波段模式下，其他区间也不评分。补全只是模型的输入提示，绝不作为额外要求。参考膜系有 {referenceLayers.length} 层，按法向、500 μm非相干玻璃条件重新计算。容差以内不计违反要求的误差。</p>
+      <p className="search-help">只评分已启用且权重大于零的通道。容差以内的误差计为达标。{modelInputEnabled && `补全仅用于模型输入，当前参考膜系有 ${referenceLayers.length} 层。`}</p>
       <div className="band-list">{r.bands.map((b,index) => <div className="band-rule" key={index}>
         <div className="band-title"><strong>波段 {index+1}</strong><button className="small-button" onClick={() => setR({...r,bands:r.bands.filter((_,i) => i !== index)})}>删除波段 {index+1}</button></div>
         <div className="form-grid four-columns">
@@ -53,9 +54,9 @@ export function DesignSettings({requirements: r, onRequirementsChange: setR, con
         <div className="form-grid three-columns">
           <label>所有层最小厚度<NumberField value={c.min_thickness_nm} min={1} max={1000000} unit="nm" onChange={min_thickness_nm => setC({...c,min_thickness_nm})} /></label>
           <label>所有层最大厚度<NumberField value={c.max_thickness_nm} min={1} max={1000000} unit="nm" onChange={max_thickness_nm => setC({...c,max_thickness_nm})} /></label>
-          <button className="secondary-button" disabled={loading} onClick={async () => {setLoading(true);setVocabularyError("");try {setVocabulary((await api.capabilities()).materials);} catch(e){setVocabularyError(String(e));} finally {setLoading(false);} }}>{loading?"读取中…":"读取模型材料 / 厚度词表"}</button>
+          {modelInputEnabled && <button className="secondary-button" disabled={loading} onClick={async () => {setLoading(true);setVocabularyError("");try {setVocabulary((await api.capabilities()).materials);} catch(e){setVocabularyError(String(e));} finally {setLoading(false);} }}>{loading?"读取中…":"读取模型材料 / 厚度词表"}</button>}
         </div>
-        {vocabularyError && <div className="alert error-alert">{vocabularyError}</div>}
+        {modelInputEnabled && vocabularyError && <div className="alert error-alert">{vocabularyError}</div>}
         {c.layers.map((l,index) => <div className="band-rule" key={index}>
           <div className="band-title"><strong>逐层约束 {index+1}</strong><button className="small-button" onClick={() => setC({...c,layers:c.layers.filter((_,i) => i!==index)})}>删除逐层约束 {index+1}</button></div>
           <div className="form-grid four-columns">
@@ -66,10 +67,10 @@ export function DesignSettings({requirements: r, onRequirementsChange: setR, con
             <label className="editor-check"><input type="checkbox" checked={l.thickness_nm!=null} onChange={e => setC({...c,layers:c.layers.map((rule,i) => i===index?{...rule,thickness_nm:e.target.checked?100:null}:rule)})} />锁定厚度</label>
             {l.thickness_nm!=null && <label>固定厚度<NumberField value={l.thickness_nm} min={1} max={1000000} unit="nm" onChange={thickness_nm => setC({...c,layers:c.layers.map((rule,i) => i===index?{...rule,thickness_nm}:rule)})} /></label>}
           </div>
-          {vocabulary && l.material && <p className="search-help">{l.material} 可生成厚度：{vocabulary[l.material]?.join(" / ") || "不在模型词表"} nm</p>}
+          {modelInputEnabled && vocabulary && l.material && <p className="search-help">{l.material} 可生成厚度 {vocabulary[l.material]?.join(" / ") || "不在模型词表"} nm</p>}
         </div>)}
         <button className="secondary-button" disabled={c.layers.length>=20} onClick={() => {const index=Array.from({length:20},(_,i)=>i+1).find(i=>!c.layers.some(l=>l.index===i));if(index)setC({...c,layers:[...c.layers,{index,material:"SiO2"}]});}}>添加逐层约束</button>
-      <p className="search-help">层编号从入射侧开始。约束层必须存在；全局范围与逐层范围取交集。随机、greedy、beam 都遵守同一边界，锁定厚度必须存在于模型词表，不会自动取整。生成设置中可开启连续厚度精修，精修仍遵守这些边界和厚度锁。</p>
+      <p className="search-help">层编号从入射侧开始，约束层必须存在。全局范围与逐层范围取交集。{modelInputEnabled ? '使用模型生成种子时，锁定厚度须存在于模型词表。' : '插层仅在最后一个有约束的膜层之后进行，连续精修遵守厚度锁。'}</p>
       </details>
     </div>
   </section>;

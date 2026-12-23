@@ -14,7 +14,7 @@ from app.services.job_service import inverse_job_manager
 from app.services.material_service import MaterialNotFoundError, material_service
 from app.services.optogpt_service import optogpt_service
 from app.services.tmm_service import simulate
-from app.schemas.models import DesignPreviewRequest, CandidateReviewRequest, CandidateVerificationRequest
+from app.schemas.models import DesignPreviewRequest, CandidateReviewRequest, CandidateVerificationRequest, LongStackJobRequest
 from app.services.workflow_service import review_candidate, verify_candidate
 from app.services.design_service import prepare_design
 from app.services.constraint_service import compile_token_masks
@@ -128,6 +128,33 @@ def cancel_inverse_job(job_id: str) -> dict:
         return inverse_job_manager.cancel(job_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail="Inverse-design job not found") from error
+
+
+@app.post('/api/long-stack/jobs', status_code=202)
+def create_long_stack_job(request: LongStackJobRequest) -> dict:
+    from app.services.long_stack_service import validate_long_stack
+
+    if request.options.seed_source == 'optogpt' and not optogpt_service.model_path.is_file():
+        raise HTTPException(status_code=503, detail='找不到 OptoGPT 权重，可使用正向膜系作为初值')
+    try:
+        validate_long_stack(request)
+        return inverse_job_manager.create(request)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.get('/api/long-stack/jobs/{job_id}')
+def get_long_stack_job(job_id: str) -> dict:
+    job = get_inverse_job(job_id)
+    if job.get('mode') != 'long_stack':
+        raise HTTPException(status_code=404, detail='长膜系任务不存在')
+    return job
+
+
+@app.delete('/api/long-stack/jobs/{job_id}')
+def cancel_long_stack_job(job_id: str) -> dict:
+    get_long_stack_job(job_id)
+    return cancel_inverse_job(job_id)
 
 
 @app.post("/api/projects/validate")

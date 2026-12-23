@@ -10,7 +10,7 @@ from typing import Dict
 from app.schemas import InverseJobRequest
 from app.services.evaluation_service import evaluate_candidate, target_vector
 from app.services.optogpt_service import optogpt_service
-from app.schemas.models import DesignRequirements, TargetSpectrum
+from app.schemas.models import DesignRequirements, LongStackJobRequest, TargetSpectrum
 from app.services.design_service import prepare_design
 from app.services.constraint_service import check_structure
 from app.services.refinement_service import refine_candidates, ranking
@@ -22,14 +22,14 @@ class InverseJobManager:
         self._jobs: Dict[str, dict] = {}
         self._lock = threading.Lock()
 
-    def create(self, request: InverseJobRequest) -> dict:
+    def create(self, request: InverseJobRequest | LongStackJobRequest) -> dict:
         job_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat()
         job = {
             "id": job_id,
             "status": "queued",
             "stage": "queued",
-            "message": "Waiting for the OptoGPT worker",
+            "message": "等待计算任务调度",
             "progress": 0.0,
             "cancel_requested": False,
             "created_at": now,
@@ -37,6 +37,8 @@ class InverseJobManager:
             "result": None,
             "error": None,
         }
+        if isinstance(request, LongStackJobRequest):
+            job.update(mode='long_stack', budget={'used': 0, 'limit': request.options.max_evaluations, 'audits': 0})
         with self._lock:
             self._jobs[job_id] = job
         self._executor.submit(self._run, job_id, request.model_copy(deep=True))
@@ -63,8 +65,22 @@ class InverseJobManager:
         with self._lock:
             return bool(self._jobs[job_id]["cancel_requested"])
 
-    def _run(self, job_id: str, request: InverseJobRequest) -> None:
+    def _run(self, job_id: str, request: InverseJobRequest | LongStackJobRequest) -> None:
         try:
+            if isinstance(request, LongStackJobRequest):
+                from app.services.long_stack_service import run_long_stack
+
+                self._update(job_id, status='running', stage='seed', message='准备长膜系搜索')
+                reason = run_long_stack(request, job_id,
+                    update=lambda **changes: self._update(job_id, **changes),
+                    cancelled=lambda: self._cancelled(job_id))
+                status = 'cancelled' if self._cancelled(job_id) or reason == 'cancelled' else 'completed'
+                self._update(job_id, status=status, stage=status, progress=1., message={
+                    'cancelled': '已取消，保留通过复核的版本', 'time_limit': '达到时限，保留通过复核的版本',
+                    'evaluation_limit': '达到求值上限，保留通过复核的版本',
+                    'completed': '长膜系搜索完成，可在候选比较中复核、采用或导出',
+                }['cancelled' if status == 'cancelled' else reason])
+                return
             self._update(
                 job_id,
                 status="running",

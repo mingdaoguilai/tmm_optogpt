@@ -86,7 +86,8 @@ class EvolutionStopped(Exception):
 
 
 def refine_with_gradual_evolution(candidate, target, requirements, constraints, settings, deadline,
-                                 cancelled=lambda: False, *, select_final=None):
+                                 cancelled=lambda: False, *, select_final=None, simulate_stack=None,
+                                 max_total_thickness_nm=None, optimization_grid=None):
     """Resume a stall, optionally selecting from the completed branch endpoints."""
     budget = settings.needle_max_evaluations
     evaluations = 0
@@ -97,7 +98,8 @@ def refine_with_gradual_evolution(candidate, target, requirements, constraints, 
     screened = 0
     trial_count = 0
     status = 'no_feasible_growth'
-    coarse = refinement_service.refinement_grid(target, requirements, settings.optimization_step_nm)
+    coarse = (refinement_service.refinement_grid(target, requirements, settings.optimization_step_nm)
+              if optimization_grid is None else optimization_grid)
     fine = np.asarray(candidate.simulation.wavelengths_nm)
     objective = objective_arrays(target, requirements, coarse)
     active = coarse[np.any(objective['weights'] > 0, axis=0)]
@@ -120,7 +122,7 @@ def refine_with_gradual_evolution(candidate, target, requirements, constraints, 
         nonlocal evaluations
         checkpoint()
         evaluations += 1
-        return stack.simulate(thicknesses)
+        return (simulate_stack or refinement_service.CachedStack.simulate)(stack, thicknesses)
 
     def measure(layers, grid):
         stack = refinement_service.CachedStack(layers, grid, caches[id(grid)])
@@ -137,7 +139,9 @@ def refine_with_gradual_evolution(candidate, target, requirements, constraints, 
         if candidate.max_violation == 0:
             status = 'target_met'
         else:
-            trials = list(growth_trials(candidate.layers, constraints, settings, wavelength))
+            trials = [trial for trial in growth_trials(candidate.layers, constraints, settings, wavelength)
+                      if max_total_thickness_nm is None or
+                      candidate.total_thickness_nm + trial.added_nm <= max_total_thickness_nm]
             trial_count = len(trials)
             if trial_count > budget // 5:
                 sample = np.linspace(0, trial_count - 1, budget // 5, dtype=int)
@@ -171,7 +175,8 @@ def refine_with_gradual_evolution(candidate, target, requirements, constraints, 
                     if fit_budget >= grown.layer_count + 1:
                         fit_settings = settings.model_copy(update={'starts': 1, 'max_evaluations': fit_budget})
                         fitted = refinement_service.refine_one(grown, target, requirements, constraints,
-                            fit_settings, 0, deadline, cancelled, lambda *_: None, simulate=simulate)
+                            fit_settings, 0, deadline, cancelled, lambda *_: None, simulate=simulate,
+                            max_total_thickness_nm=max_total_thickness_nm, optimization_grid=optimization_grid)
                         trace['fit_status'] = fitted.refinement['status']
                         trace['fit_solver_runs'] = fitted.refinement['solver_runs']
                     store_if_improved(fitted, branch, 'thickness_refinement')
@@ -181,8 +186,12 @@ def refine_with_gradual_evolution(candidate, target, requirements, constraints, 
                     resumed = fitted
                     if needle_budget > 0:
                         resume_settings = settings.model_copy(update={'needle_max_evaluations': needle_budget})
+                        bounded = {} if all(value is None for value in (
+                            max_total_thickness_nm, simulate_stack, optimization_grid)) else {
+                            'simulate_stack': simulate_stack, 'max_total_thickness_nm': max_total_thickness_nm,
+                            'optimization_grid': optimization_grid}
                         resumed = refine_with_needles(fitted, target, requirements, constraints,
-                                                      resume_settings, deadline, cancelled)
+                                                      resume_settings, deadline, cancelled, **bounded)
                         needle = resumed.refinement['needle']
                         evaluations += needle['evaluations']
                         trace.update(stop=needle['status'], needle_evaluations=needle['evaluations'],
