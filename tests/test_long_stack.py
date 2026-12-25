@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from app.main import create_long_stack_job, get_long_stack_job
-from app.schemas.models import CandidateReviewRequest, LongStackJobRequest, ProjectDocument
+from app.schemas.models import CandidateReviewRequest, Layer, LongStackJobRequest, ProjectDocument
 from app.services.long_stack_service import run_long_stack
 from app.services.optogpt_service import optogpt_service
 from app.services.workflow_service import review_candidate
@@ -21,7 +21,17 @@ def request():
 
 class LongStackWorkflowTests(unittest.TestCase):
     def test_user_stack_job_round_trips_audited_versions_without_model(self):
-        settings = request()
+        self.assert_job_roundtrip(request())
+
+    def test_fifty_layer_limit_survives_review_adoption_and_project_roundtrip(self):
+        baseline = request().model_dump()
+        baseline['options'].update(max_layers=50, max_total_thickness_nm=4000, gradual_evolution=False)
+        baseline['initial_layers'] = [Layer(material=material, thickness_nm=thickness).model_dump()
+                                     for _ in range(25)
+                                     for material, thickness in (('TiO2', 64.3125), ('SiO2', 83.0625))]
+        self.assert_job_roundtrip(LongStackJobRequest.model_validate(baseline))
+
+    def assert_job_roundtrip(self, settings):
         with patch.object(optogpt_service, 'load', side_effect=AssertionError('The model loaded for a user seed')):
             job = create_long_stack_job(settings)
             deadline = time.monotonic() + 45
@@ -30,12 +40,14 @@ class LongStackWorkflowTests(unittest.TestCase):
                 job = get_long_stack_job(job['id'])
         self.assertEqual(job['status'], 'completed', job.get('error'))
         self.assertEqual(job['mode'], 'long_stack')
-        self.assertLessEqual(job['budget']['used'], 100)
+        self.assertLessEqual(job['budget']['used'], settings.options.max_evaluations)
         candidates = job['result']['candidates']
         self.assertEqual([c['long_stack']['origin'] for c in candidates], ['seed', 'fixed', 'best'])
-        self.assertTrue(all(c['total_thickness_nm'] <= 150 and c['layer_count'] <= 2 for c in candidates))
-        self.assertEqual(candidates[0]['layers'][0]['thickness_nm'], 64.3125)
+        self.assertTrue(all(c['total_thickness_nm'] <= settings.options.max_total_thickness_nm
+                            and c['layer_count'] <= settings.options.max_layers for c in candidates))
+        self.assertEqual(candidates[0]['layers'], [layer.model_dump() for layer in settings.initial_layers])
         best = candidates[-1]
+        self.assertEqual(best['layer_count'], len(settings.initial_layers))
         review = review_candidate(CandidateReviewRequest(candidate=best, target=settings.design.target))
         self.assertEqual(best['long_stack'], review['current']['long_stack'])
         self.assertEqual(best['layers'], review['current']['layers'])

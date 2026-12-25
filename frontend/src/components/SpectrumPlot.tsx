@@ -8,10 +8,13 @@ interface SpectrumPlotProps {
   compact?: boolean;
   channel?: "R" | "T";
   showInitial?: boolean;
+  forwardResponse?: boolean;
 }
 
-export function SpectrumPlot({ simulation, target, candidates = [], compact = false, channel = "R", showInitial = false }: SpectrumPlotProps) {
+export function SpectrumPlot({ simulation, target, candidates = [], compact = false, channel = "R", showInitial = false, forwardResponse = false }: SpectrumPlotProps) {
   const data: Plotly.Data[] = [];
+  const responseLineWidth = forwardResponse ? 3 : 2.5;
+  const responseHover = forwardResponse ? "%{y:.2%}" : undefined;
   if (target) {
     data.push(
       {
@@ -40,7 +43,8 @@ export function SpectrumPlot({ simulation, target, candidates = [], compact = fa
         name: "R",
         type: "scatter",
         mode: "lines",
-        line: { color: "#76a9ff", width: 2.5 },
+        hovertemplate: responseHover,
+        line: { color: "#76a9ff", width: responseLineWidth },
       },
       {
         x: simulation.wavelengths_nm,
@@ -48,7 +52,8 @@ export function SpectrumPlot({ simulation, target, candidates = [], compact = fa
         name: "T",
         type: "scatter",
         mode: "lines",
-        line: { color: "#77dec0", width: 2.5 },
+        hovertemplate: responseHover,
+        line: { color: "#77dec0", width: responseLineWidth },
       },
       {
         x: simulation.wavelengths_nm,
@@ -56,7 +61,8 @@ export function SpectrumPlot({ simulation, target, candidates = [], compact = fa
         name: "A",
         type: "scatter",
         mode: "lines",
-        line: { color: "#ff8b91", width: 2 },
+        hovertemplate: responseHover,
+        line: { color: "#ff8b91", width: forwardResponse ? 2.5 : 2 },
       },
     );
   }
@@ -86,13 +92,14 @@ export function SpectrumPlot({ simulation, target, candidates = [], compact = fa
         height: compact ? 280 : 460,
         margin: { l: 56, r: 20, t: 18, b: 48 },
         paper_bgcolor: "rgba(0,0,0,0)",
-        plot_bgcolor: "rgba(7,12,25,.34)",
-        font: { color: "#aeb9ce", family: "Inter, Segoe UI, sans-serif" },
+        plot_bgcolor: forwardResponse ? "#0b1424" : "rgba(7,12,25,.34)",
+        font: { color: forwardResponse ? "#edf5ff" : "#aeb9ce", family: "Inter, Segoe UI, sans-serif" },
         legend: { orientation: "h", x: 0, y: 1.12 },
         xaxis: {
           title: { text: "波长 / nm" },
           gridcolor: "rgba(148,163,184,.12)",
           zeroline: false,
+          ...(forwardResponse ? { automargin: true, ticksuffix: " nm", hoverformat: ".3~f" } : {}),
         },
         yaxis: {
           title: { text: "光学响应" },
@@ -100,8 +107,13 @@ export function SpectrumPlot({ simulation, target, candidates = [], compact = fa
           tickformat: ".0%",
           gridcolor: "rgba(148,163,184,.12)",
           zeroline: false,
+          ...(forwardResponse ? { automargin: true } : {}),
         },
         hovermode: "x unified",
+        ...(forwardResponse ? {
+          hoverlabel: { bgcolor: "#182a44", bordercolor: "#6d94c8", font: { color: "#ffffff", size: 14 }, align: "left" },
+          modebar: { bgcolor: "#0b1424", color: "#9eafc8", activecolor: "#edf5ff" },
+        } : {}),
       }}
       config={{ responsive: true, displaylogo: false, scrollZoom: true, modeBarButtonsToRemove: ['sendChartToCloud'] }}
       useResizeHandler

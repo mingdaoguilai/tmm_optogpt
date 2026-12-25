@@ -101,7 +101,7 @@ export function ForwardPage({ adoption, verification, onVerification, onCompare,
 
         <section className="panel chart-panel">
           <div className="panel-heading"><h2>光谱响应</h2><span className={loading ? "status-dot busy" : "status-dot"}>{loading ? "计算中" : error ? "计算失败，保留上次结果" : resultRequest !== JSON.stringify(request) ? "待计算" : "已更新"}</span></div>
-          <SpectrumPlot simulation={result} />
+          <SpectrumPlot simulation={result} forwardResponse />
           <div className="metric-row">
             <div className="metric"><span>平均反射率</span><strong>{summary ? formatPercent(summary.r) : "—"}</strong></div>
             <div className="metric"><span>平均透射率</span><strong>{summary ? formatPercent(summary.t) : "—"}</strong></div>
