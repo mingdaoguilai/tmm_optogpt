@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -21,6 +22,10 @@ from app.services.refinement_service import (
 
 class SearchStopped(Exception):
     pass
+
+
+NEEDLE_STALLS = {'no_descent', 'no_verified_improvement', 'no_feasible_sites'}
+NEEDLE_LOCAL_LIMITS = {'evaluation_limit', 'round_limit'}
 
 
 def validate_long_stack(request):
@@ -43,7 +48,10 @@ def audit_metrics(candidate):
             'layers': candidate.layer_count}
 
 
-def run_long_stack(request, job_id, update, cancelled):
+def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='handoff'):
+    """Run the shared-budget search. The legacy policy is available for paired benchmarks."""
+    if budget_strategy not in ('handoff', 'legacy'):
+        raise ValueError(f'Unknown long-stack budget strategy: {budget_strategy}')
     design, options = request.design, request.options
     target, constraints = design.target, design.constraints
     rules = design.requirements or DesignRequirements(weight_r=design.reflectance_weight,
@@ -55,9 +63,39 @@ def run_long_stack(request, job_id, update, cancelled):
     search_summary = None
     needle_status = evolution_status = None
     stage = 'seed'
+    phases = []
 
     def budget():
         return {'used': count, 'limit': options.max_evaluations, 'audits': len(audits)}
+
+    @contextmanager
+    def search_phase(name, allocation):
+        nonlocal stage
+        stage = name
+        start, audit_start = count, len(audits)
+        phase = {'stage': name, 'allocated': allocation, 'used': 0, 'audits': 0, 'stop': None}
+        phases.append(phase)
+        try:
+            yield phase
+        except SearchStopped as stopped:
+            phase['stop'] = str(stopped)
+            raise
+        except Exception:
+            phase['stop'] = phase['stop'] or 'failed'
+            raise
+        finally:
+            phase.update(used=count - start, audits=len(audits) - audit_start)
+
+    def budget_trace(status):
+        reason, scope = None, None
+        if status != 'running':
+            if status != 'completed' or count >= options.max_evaluations:
+                reason, scope = (status if status != 'completed' else 'evaluation_limit'), 'job'
+            elif phases:
+                reason, scope = phases[-1]['stop'], phases[-1]['stage']
+        return {'strategy': budget_strategy, 'phases': [phase.copy() for phase in phases],
+                'stop_reason': reason, 'stop_scope': scope,
+                'unused': options.max_evaluations - count}
 
     def checkpoint():
         if cancelled():
@@ -105,13 +143,14 @@ def run_long_stack(request, job_id, update, cancelled):
 
     def publish(status='running'):
         visible = [*versions, version(best, 'best', 3, parent, status)] if best is not None else versions
-        update(budget=budget(), result={
+        trace = budget_trace(status)
+        update(budget=budget(), budget_trace=trace, result={
             'candidates': [entry.model_dump() for entry in visible],
             'target': target.model_dump(), 'model_target': design_snapshot['model_target'],
             'requirements': rules.model_dump(), 'constraints': constraints.model_dump(),
             'reference_layers': [layer.model_dump() for layer in reference_layers],
             'search_settings': request.model_dump(exclude={'design': {'target'}}),
-            'search_summary': search_summary})
+            'search_summary': search_summary, 'budget_trace': trace})
 
     def version(candidate, origin, rank, parent=None, status=None):
         lineage = LongStackVersion(candidate_id=f'{job_id}:{origin}', seed_id=f'{job_id}:seed',
@@ -138,8 +177,8 @@ def run_long_stack(request, job_id, update, cancelled):
     best = None
     parent = 'seed'
 
-    try:
-        checkpoint()
+    def select_seed():
+        nonlocal search_summary
         if options.seed_source == 'current_stack':
             update(stage=stage, message='复核正向膜系初值', budget=budget())
             seed = evaluate(request.initial_layers, [], selection_grid)
@@ -168,21 +207,51 @@ def run_long_stack(request, job_id, update, cancelled):
             seed = min(proposals, key=ranking)
             seed.sources = search['provenance'].get(tuple(seed.tokens), [])
             search_summary = {**search['summary'], 'verified_count': len(proposals), 'retained_count': 1}
+        return seed
 
-        best = baseline = audit(seed)
+    def run_needle(start, allocation, name, message):
+        nonlocal best, needle_status
+        with search_phase(name, allocation) as phase:
+            update(stage=stage, message=message, budget=budget())
+            needle = refine_with_needles(start, target, rules, constraints,
+                settings.model_copy(update={'needle_max_evaluations': allocation, 'max_evaluations': allocation}),
+                deadline, interrupted, simulate_stack=simulate, **search_limits)
+            report = needle.refinement['needle']
+            needle_status = phase['stop'] = report['status']
+            checkpoint()
+            if needle_status == 'numerical_error':
+                raise ValueError(report['error'])
+            verified = audit(needle)
+            if protect(baseline, verified) and protect(best, verified):
+                best = verified
+        publish()
+        return needle
+
+    try:
+        seed_budget = 1 if options.seed_source == 'current_stack' else options.max_evaluations // 5
+        with search_phase('seed', seed_budget) as phase:
+            checkpoint()
+            seed = select_seed()
+            best = baseline = audit(seed)
+            phase['stop'] = 'seed_selected'
         versions.append(version(baseline, 'seed', 1))
         publish()
         checkpoint()
-        stage = 'fixed'
-        update(stage=stage, message='固定拓扑精修', budget=budget())
-        fit_budget = (options.max_evaluations - count) // 4 - 1  # reserve the solver's final evaluation
-        if fit_budget > seed.layer_count:
-            fit = refine_one(seed, target, rules, constraints,
-                settings.model_copy(update={'max_evaluations': fit_budget}), design.seed,
-                deadline, interrupted, lambda *_: None, simulate=simulate, **search_limits)
-        else:
+        fixed_budget = (options.max_evaluations - count) // 4
+        with search_phase('fixed', fixed_budget) as phase:
+            update(stage=stage, message='固定拓扑精修', budget=budget())
+            fit_budget = fixed_budget - 1  # reserve the solver's final evaluation
             fit = seed
-        fixed = audit(fit)
+            phase['stop'] = 'insufficient_budget'
+            if fit_budget > seed.layer_count:
+                fit = refine_one(seed, target, rules, constraints,
+                    settings.model_copy(update={'max_evaluations': fit_budget}), design.seed,
+                    deadline, interrupted, lambda *_: None, simulate=simulate, **search_limits)
+                report = fit.refinement
+                solver_runs = report.get('solver_runs', [])
+                solver_stop = solver_runs[-1]['message'] if solver_runs else None
+                phase['stop'] = 'evaluation_limit' if solver_stop == 'evaluation_limit' else report['status']
+            fixed = audit(fit)
         versions.append(version(fixed, 'fixed', 2, 'seed'))
         if protect(baseline, fixed):
             best, parent = fixed, 'fixed'
@@ -192,26 +261,20 @@ def run_long_stack(request, job_id, update, cancelled):
         publish()
         checkpoint()
 
-        stage = 'needle'
-        update(stage=stage, message='针式插层搜索', budget=budget())
         room = options.max_evaluations - count
         needle_budget = room // 2 if options.gradual_evolution else room
-        needle = refine_with_needles(needle_start, target, rules, constraints,
-            settings.model_copy(update={'needle_max_evaluations': needle_budget, 'max_evaluations': needle_budget}),
-            deadline, interrupted, simulate_stack=simulate, **search_limits)
-        needle_status = needle.refinement['needle']['status']
-        checkpoint()
-        if needle_status == 'numerical_error':
-            raise ValueError(needle.refinement['needle']['error'])
-        verified = audit(needle)
-        if protect(baseline, verified) and protect(best, verified):
-            best = verified
-        publish()
-        if options.gradual_evolution and needle_status in ('no_descent', 'no_verified_improvement', 'no_feasible_sites'):
-            stage = 'evolution'
-            update(stage=stage, message='针式停滞，尝试渐进演化', budget=budget())
+        needle = run_needle(needle_start, needle_budget, 'needle', '针式插层搜索')
+        handoff = options.gradual_evolution and budget_strategy == 'handoff'
+        while handoff and needle_status in NEEDLE_LOCAL_LIMITS and count < options.max_evaluations:
             checkpoint()
+            previous_count = count
+            needle = run_needle(needle, options.max_evaluations - count,
+                                'needle_continuation', '使用剩余预算继续针式插层')
+            if count == previous_count:
+                break
 
+        if (options.gradual_evolution and needle_status in NEEDLE_STALLS and
+                (not handoff or count < options.max_evaluations)):
             def admit(reference, finalists):
                 audited = {index: audit(finalist) for index, finalist in finalists.items()}
                 eligible = {index: audit_metrics(finalist) for index, finalist in audited.items()
@@ -220,16 +283,29 @@ def run_long_stack(request, job_id, update, cancelled):
                 return winner
 
             room = options.max_evaluations - count
-            evolved, trace = refine_with_gradual_evolution(needle, target, rules, constraints,
-                settings.model_copy(update={'needle_max_evaluations': room, 'max_evaluations': room}),
-                deadline, interrupted, select_final=admit, simulate_stack=simulate, **search_limits)
-            evolution_status = trace['status']
-            checkpoint()
-            if trace['winner'] is not None:
-                best = audit(evolved)
+            with search_phase('evolution', room) as phase:
+                update(stage=stage, message='针式停滞，尝试渐进演化', budget=budget())
+                checkpoint()
+                evolved, trace = refine_with_gradual_evolution(needle, target, rules, constraints,
+                    settings.model_copy(update={'needle_max_evaluations': room, 'max_evaluations': room}),
+                    deadline, interrupted, select_final=admit, simulate_stack=simulate, **search_limits)
+                evolution_status = phase['stop'] = trace['status']
+                checkpoint()
+                if trace['winner'] is not None:
+                    best = audit(evolved)
+        if handoff and count == options.max_evaluations:
+            status = 'evaluation_limit'
     except SearchStopped as stopped:
         status = str(stopped)
+    except Exception:
+        if best is not None:
+            publish('failed')
+        else:
+            update(budget=budget(), budget_trace=budget_trace('failed'))
+        raise
 
     if best is not None:
         publish(status)
+    else:
+        update(budget=budget(), budget_trace=budget_trace(status))
     return status

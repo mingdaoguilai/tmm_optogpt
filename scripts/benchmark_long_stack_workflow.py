@@ -96,7 +96,7 @@ def independent_audit(layers, target, rules, grid):
             'passivity_error': passivity}
 
 
-def run_arm(request, label, grid):
+def run_arm(request, label, grid, *, runner=run_long_stack):
     snapshot = {}
 
     def update(**changes):
@@ -104,10 +104,13 @@ def run_arm(request, label, grid):
 
     validate_long_stack(request)
     started, cpu_started = time.perf_counter(), time.process_time()
-    status = run_long_stack(request, label, update, lambda: False)
+    status = runner(request, label, update, lambda: False)
     record = {'arm': label, 'status': status, 'budget': snapshot.get('budget'),
               'workflow_wall_s': time.perf_counter() - started, 'workflow_cpu_s': time.process_time() - cpu_started}
-    versions = {entry['long_stack']['origin']: entry for entry in snapshot.get('result', {}).get('candidates', [])}
+    result = snapshot.get('result', {})
+    if 'budget_trace' in result:
+        record['budget_trace'] = result['budget_trace']
+    versions = {entry['long_stack']['origin']: entry for entry in result.get('candidates', [])}
     if 'best' not in versions:
         return {**record, 'error': 'No audited best version returned'}
     audited = {}
