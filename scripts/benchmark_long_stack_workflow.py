@@ -82,7 +82,7 @@ def native_rt(layers, grid):
     return physical['R'], physical['T']
 
 
-def independent_audit(layers, target, rules, grid):
+def independent_audit(layers, target, rules, grid, *, capture=None):
     cached = CachedStack(layers, grid)
     thicknesses = [layer.thickness_nm for layer in layers]
     native = cached.simulate(thicknesses)
@@ -91,12 +91,14 @@ def independent_audit(layers, target, rules, grid):
     r, t = native['R'], native['T']
     passivity = max(0., float(np.max(r + t - 1)), -float(r.min()), -float(t.min()))
     candidate = evaluate_candidate([], target, requirements=rules, layers=layers, grid=grid, physical=native)
+    if capture is not None:
+        capture(native)
     return {**audit_metrics(candidate), 'total_thickness_nm': candidate.total_thickness_nm,
             'weighted_mae_pp': 100 * candidate.weighted_mae, 'search_native_rt_error': difference,
             'passivity_error': passivity}
 
 
-def run_arm(request, label, grid, *, runner=run_long_stack):
+def run_arm(request, label, grid, *, runner=run_long_stack, auditor=independent_audit):
     snapshot = {}
 
     def update(**changes):
@@ -119,7 +121,7 @@ def run_arm(request, label, grid, *, runner=run_long_stack):
         layers = [Layer.model_validate(value) for value in entry['layers']]
         key = tuple((layer.material, layer.thickness_nm, layer.coherent) for layer in layers)
         if key not in audited:
-            audited[key] = independent_audit(layers, request.design.target, request.design.requirements, grid)
+            audited[key] = auditor(layers, request.design.target, request.design.requirements, grid)
         entry['fine'] = audited[key]
     best = versions['best']
     record.update(independent_audit_wall_s=time.perf_counter() - started,
