@@ -44,7 +44,7 @@ function LongStackSummary({version}: {version:NonNullable<Candidate['long_stack'
     {label:'针式插层', status:version.needle_status},
     {label:'渐进演化', status:version.evolution_status},
   ];
-  const source = version.source === 'current_stack' ? '正向页膜系' : 'OptoGPT 种子';
+  const source = {current_stack: '正向页膜系', optogpt: 'OptoGPT 种子', physical_cavity: '物理腔初值'}[version.source];
   return <dl className="long-stack-summary" aria-label="长膜系版本信息">
     <div><dt>初值来源</dt><dd>{source}</dd></div>
     {stages.map(({label,status})=>status && <div key={label}>

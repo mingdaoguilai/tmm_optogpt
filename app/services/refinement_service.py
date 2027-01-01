@@ -105,7 +105,7 @@ def refinement_report(initial, settings):
 
 def refine_one(candidate, target, requirements, constraints, settings, seed,
                deadline, cancelled, progress, *, simulate=CachedStack.simulate, max_total_thickness_nm=None,
-               optimization_grid=None):
+               optimization_grid=None, objective_weighting=None, candidate_ranking=ranking):
     """Input candidate has already been evaluated on the shared dense grid."""
     started = time.monotonic()
     initial = candidate.model_copy(deep=True)
@@ -122,7 +122,9 @@ def refine_one(candidate, target, requirements, constraints, settings, seed,
     coarse = CachedStack(initial.layers, grid)
     fine = CachedStack(initial.layers, np.asarray(initial.simulation.wavelengths_nm))
     objective = objective_arrays(target, requirements, grid)
-    weights = objective['weights']
+    weights = objective['weights'].copy()
+    if objective_weighting is not None:
+        weights[1] *= objective_weighting(grid)
     x0 = np.array([layer.thickness_nm for layer in initial.layers], dtype=float)
     rng = np.random.default_rng(seed)
     stop_reason = None
@@ -195,13 +197,13 @@ def refine_one(candidate, target, requirements, constraints, settings, seed,
                 layers=[layer.model_copy(update={"thickness_nm": float(d)})
                         for layer, d in zip(initial.layers, trial_best)], grid=fine.grid, physical=physical)
             proposal.sources = initial.sources
-            if ranking(proposal) < ranking(best):
+            if candidate_ranking(proposal) < candidate_ranking(best):
                 best = proposal
         report['starts_completed'] += 1
         if stop_reason in ('cancelled', 'time_limit'):
             break
         stop_reason = None
-    report['accepted'] = ranking(best) < ranking(initial)
+    report['accepted'] = candidate_ranking(best) < candidate_ranking(initial)
     if stop_reason:
         report.update(status=stop_reason, message={"cancelled": "已取消，保留已验证的最佳厚度",
                       "time_limit": "达到优化总时限，保留已验证的最佳厚度"}[stop_reason])

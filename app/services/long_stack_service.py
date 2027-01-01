@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
+from copy import deepcopy
 
 import numpy as np
 
@@ -26,6 +27,7 @@ class SearchStopped(Exception):
 
 NEEDLE_STALLS = {'no_descent', 'no_verified_improvement', 'no_feasible_sites'}
 NEEDLE_LOCAL_LIMITS = {'evaluation_limit', 'round_limit'}
+PHYSICAL_CAVITY_SOURCE = '窄带物理腔种子'
 
 
 def validate_long_stack(request):
@@ -39,6 +41,17 @@ def validate_long_stack(request):
         thickness_bounds(request.initial_layers, design.constraints)
         for name in {layer.material for layer in request.initial_layers}:
             material_service.refractive_index(name, [400., 1100.])
+
+
+def requested_narrow_peak(request, rules=None):
+    if request.options.seed_source != 'optogpt':
+        return None
+    from app.services.narrow_peak_service import identify_narrow_peak
+
+    design = request.design
+    rules = rules or design.requirements or DesignRequirements(weight_r=design.reflectance_weight,
+                                                                weight_t=design.transmittance_weight)
+    return identify_narrow_peak(design.target, rules)
 
 
 def audit_metrics(candidate):
@@ -61,6 +74,8 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
     audits = {}
     versions = []
     search_summary = None
+    narrow_details = None
+    model_proposals = []
     needle_status = evolution_status = None
     stage = 'seed'
     phases = []
@@ -144,27 +159,52 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
     def publish(status='running'):
         visible = [*versions, version(best, 'best', 3, parent, status)] if best is not None else versions
         trace = budget_trace(status)
+        summary = search_summary
+        if narrow_details is not None:
+            diagnostics = deepcopy(narrow_details)
+            diagnostics['best_peak'] = peak_fit(best).as_dict() if best is not None else None
+            summary = {**(summary or {}), 'narrow_peak': diagnostics}
         update(budget=budget(), budget_trace=trace, result={
             'candidates': [entry.model_dump() for entry in visible],
             'target': target.model_dump(), 'model_target': design_snapshot['model_target'],
             'requirements': rules.model_dump(), 'constraints': constraints.model_dump(),
             'reference_layers': [layer.model_dump() for layer in reference_layers],
             'search_settings': request.model_dump(exclude={'design': {'target'}}),
-            'search_summary': search_summary, 'budget_trace': trace})
+            'search_summary': summary, 'budget_trace': trace})
 
     def version(candidate, origin, rank, parent=None, status=None):
+        source = 'physical_cavity' if PHYSICAL_CAVITY_SOURCE in candidate.sources else options.seed_source
         lineage = LongStackVersion(candidate_id=f'{job_id}:{origin}', seed_id=f'{job_id}:seed',
-            parent_id=f'{job_id}:{parent}' if parent else None, source=options.seed_source,
+            parent_id=f'{job_id}:{parent}' if parent else None, source=source,
             origin=origin, status=status, evaluations=count, evaluation_limit=options.max_evaluations, audits=len(audits),
             needle_status=needle_status, evolution_status=evolution_status)
         return candidate.model_copy(update={'rank': rank, 'refinement': None, 'long_stack': lineage})
 
     def protect(reference, proposed):
-        return compare_audits(audit_metrics(reference), audit_metrics(proposed))['gains_quality']
+        return (compare_audits(audit_metrics(reference), audit_metrics(proposed))['gains_quality']
+                and (peak is None or peak.protects(peak_fit(reference), peak_fit(proposed))))
+
+    def peak_fit(candidate):
+        simulation = candidate.simulation
+        return peak.measure(np.asarray(simulation.wavelengths_nm), np.asarray(simulation.transmittance))
+
+    def peak_ranking(candidate):
+        fit = peak_fit(candidate)
+        return not fit.usable, not fit.repairable, fit.score, ranking(candidate)
 
     # The dense grid retains off-grid target knots and the exact requirements boundaries.
     audit_grid = refinement_grid(target, rules, .25)
     selection_grid = long_stack_search_grid(target, rules, 1)
+    optimization_grid = long_stack_search_grid(target, rules, 2)
+    peak = requested_narrow_peak(request, rules)
+    if peak is not None:
+        audit_grid = peak.grid(audit_grid)
+        selection_grid = peak.grid(selection_grid)
+        optimization_grid = peak.grid(optimization_grid)
+        narrow_details = {'target': {name: getattr(peak, name) for name in
+                                     ('wavelength_nm', 'height', 'width_nm', 'left_nm', 'right_nm')},
+                          'status': 'selecting', 'selected_source': None, 'selected_type': None,
+                          'model_shortlist': [], 'model_fixed_trials': []}
     reference_layers = (request.initial_layers if options.seed_source == 'current_stack'
                         else design.reference_layers)
     design_snapshot = prepare_design(target, rules, reference_layers)
@@ -172,9 +212,12 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
         'needle_max_layers': options.max_layers, 'needle_materials': options.needle_materials,
         'optimization_step_nm': 2, 'verification_step_nm': 1})
     search_limits = {'max_total_thickness_nm': options.max_total_thickness_nm,
-                     'optimization_grid': long_stack_search_grid(target, rules, 2)}
+                     'optimization_grid': optimization_grid}
+    fit_limits = search_limits if peak is None else {**search_limits, 'objective_weighting': peak.weighting}
     status = 'completed'
     best = None
+    baseline = None
+    raw_audit = None
     parent = 'seed'
 
     def select_seed():
@@ -185,29 +228,188 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
             seed.sources = ['正向膜系']
         else:
             update(stage='generation', message='生成 OptoGPT 种子', progress=.02, budget=budget())
-            search = optogpt_service.generate_many(
-                target_vector(TargetSpectrum(**design_snapshot['model_target'])),
-                candidate_count=design.candidate_count, top_k=design.top_k, temperature=design.temperature,
-                max_layers=design.max_layers, seed=design.seed, sample_count=design.sample_count,
-                seed_count=design.seed_count, temperatures=design.temperatures, top_p=design.top_p,
-                include_greedy=design.include_greedy, beam_width=design.beam_width,
-                length_penalty=design.length_penalty, constraints=constraints, cancelled=interrupted,
-                progress=lambda value, message: update(stage='generation', message=message, progress=.02 + .12 * value))
+            try:
+                search = optogpt_service.generate_many(
+                    target_vector(TargetSpectrum(**design_snapshot['model_target'])),
+                    candidate_count=design.candidate_count, top_k=design.top_k, temperature=design.temperature,
+                    max_layers=design.max_layers, seed=design.seed, sample_count=design.sample_count,
+                    seed_count=design.seed_count, temperatures=design.temperatures, top_p=design.top_p,
+                    include_greedy=design.include_greedy, beam_width=design.beam_width,
+                    length_penalty=design.length_penalty, constraints=constraints, cancelled=interrupted,
+                    progress=lambda value, message: update(stage='generation', message=message, progress=.02 + .12 * value))
+            except FileNotFoundError:
+                if narrow_details is None:
+                    raise
+                checkpoint()
+                narrow_details['model_status'] = 'checkpoint_unavailable'
+                return None
             proposals = []
             for tokens in search['structures']:
                 checkpoint()
                 layers = parse_candidate(tokens)
-                if sum(layer.thickness_nm for layer in layers) <= options.max_total_thickness_nm:
-                    proposals.append(evaluate(layers, tokens, selection_grid))
+                if sum(layer.thickness_nm for layer in layers) > options.max_total_thickness_nm:
+                    continue
+                if peak is not None:
+                    try:
+                        thickness_bounds(layers, constraints)
+                    except ValueError:
+                        continue
+                candidate = evaluate(layers, tokens, selection_grid)
+                if peak is not None:
+                    candidate.sources = search['provenance'].get(tuple(tokens), [])
+                proposals.append(candidate)
                 if len(proposals) == options.max_evaluations // 5:
                     break
             checkpoint()
+            search_summary = {**search['summary'], 'verified_count': len(proposals), 'retained_count': int(bool(proposals))}
+            if not proposals and narrow_details is not None:
+                narrow_details['model_status'] = 'no_eligible_candidates'
+                return None
             if not proposals:
                 raise ValueError('OptoGPT 未生成满足总厚度上限的种子')
             seed = min(proposals, key=ranking)
             seed.sources = search['provenance'].get(tuple(seed.tokens), [])
-            search_summary = {**search['summary'], 'verified_count': len(proposals), 'retained_count': 1}
+            if peak is not None:
+                model_proposals.extend(proposals)
+                narrow_details['model_status'] = 'screened'
         return seed
+
+    def peak_diagnostic(candidate, measured, grid_name):
+        return {'tokens': list(candidate.tokens), 'layers': [layer.model_dump() for layer in candidate.layers],
+                'sources': list(candidate.sources), 'peak': measured.as_dict(), 'grid': grid_name,
+                'metrics': audit_metrics(candidate)}
+
+    def choose_narrow_model():
+        measured = [(peak_fit(candidate), candidate) for candidate in model_proposals]
+        narrow_details['model_peak_counts'] = {
+            'usable': sum(fit.usable for fit, _ in measured),
+            'repairable': sum(fit.repairable for fit, _ in measured),
+        }
+        shortlist = {}
+        for fit, candidate in sorted(measured, key=lambda entry: (
+                not entry[0].usable, entry[0].score, ranking(entry[1]))):
+            if fit.usable or fit.repairable:
+                topology = tuple(layer.material for layer in candidate.layers)
+                shortlist.setdefault(topology, (fit, candidate))
+                if len(shortlist) == 3:
+                    break
+        if not shortlist:
+            return None, None
+
+        allocation = (options.max_evaluations - count) // 6
+        per_candidate = allocation // len(shortlist)
+        endpoints = []
+        with search_phase('narrow_seed_fit', allocation) as phase:
+            update(stage=stage, message='筛选窄带峰并等额精修不同模型拓扑', budget=budget())
+            for fit, candidate in shortlist.values():
+                checkpoint()
+                narrow_details['model_shortlist'].append(peak_diagnostic(candidate, fit, 'selection'))
+                if fit.usable:
+                    endpoints.append((fit, candidate, 'model_raw'))
+                trial = {'tokens': list(candidate.tokens), 'allocated': per_candidate,
+                         'used': 0, 'status': 'insufficient_budget'}
+                narrow_details['model_fixed_trials'].append(trial)
+                if per_candidate <= candidate.layer_count + 1:
+                    continue
+                start = count
+                trial['status'] = 'running'
+                try:
+                    fitted = refine_one(candidate, target, rules, constraints,
+                        settings.model_copy(update={'max_evaluations': per_candidate - 1}), design.seed,
+                        deadline, interrupted, lambda *_: None, simulate=simulate,
+                        candidate_ranking=peak_ranking, **fit_limits)
+                    checkpoint()
+                    trial['status'] = fitted.refinement['status']
+                    if trial['status'] == 'solver_error':
+                        raise ValueError(fitted.refinement['message'])
+                    fitted_peak = peak_fit(fitted)
+                    trial['peak'] = fitted_peak.as_dict()
+                    if fitted_peak.usable and fitted.layers != candidate.layers:
+                        fitted.sources = [*candidate.sources, '窄带峰短精修']
+                        endpoints.append((fitted_peak, fitted, 'model_fixed'))
+                except SearchStopped as stopped:
+                    trial['status'] = str(stopped)
+                    raise
+                except Exception:
+                    if trial['status'] == 'running':
+                        trial['status'] = 'failed'
+                    raise
+                finally:
+                    trial['used'] = count - start
+
+            for _, candidate, source in sorted(endpoints, key=lambda entry: (entry[0].score, ranking(entry[1]))):
+                verified = audit(candidate)
+                native_peak = peak_fit(verified)
+                if native_peak.usable:
+                    phase['stop'] = 'peak_found'
+                    return candidate, source
+            phase['stop'] = 'no_model_peak'
+        return None, None
+
+    def choose_cavity():
+        from app.services.narrow_cavity_service import search_narrow_cavity
+
+        # Reserve a selection-grid calculation and at least half of what remains for the main search.
+        allocation = min(97, (options.max_evaluations - count) // 2)
+        if allocation <= 1:
+            narrow_details['cavity'] = {'status': 'insufficient_budget', 'evaluations': 0}
+            return None
+
+        def evaluate_cavity(layers, grid):
+            return simulate(CachedStack(layers, grid), [layer.thickness_nm for layer in layers])
+
+        with search_phase('narrow_cavity', allocation) as phase:
+            update(stage=stage, message='模型未找到可靠峰形，尝试物理腔种子', budget=budget())
+            cavity = search_narrow_cavity(peak, options.needle_materials, constraints, options.max_layers,
+                options.max_total_thickness_nm, evaluate_cavity, max_evaluations=allocation - 1)
+            narrow_details['cavity'] = {'status': cavity.status, 'evaluations': cavity.evaluations,
+                'cavity_index': cavity.cavity_index, 'peak_score': cavity.peak_score}
+            phase['stop'] = cavity.status
+            checkpoint()
+            if not cavity.layers:
+                return None
+            candidate = evaluate(cavity.layers, [], selection_grid)
+            candidate.sources = [PHYSICAL_CAVITY_SOURCE]
+            verified = audit(candidate)
+            native_peak = peak_fit(verified)
+            narrow_details['cavity']['native_peak'] = native_peak.as_dict()
+            if not native_peak.usable:
+                phase['stop'] = narrow_details['cavity']['status'] = 'native_peak_rejected'
+                return None
+            phase['stop'] = 'peak_found'
+            return candidate
+
+    def initialize_narrow_seed(raw, raw_audit):
+        if raw_audit is not None:
+            narrow_details['raw_model_reference'] = peak_diagnostic(raw_audit, peak_fit(raw_audit), 'native')
+        candidate, source = choose_narrow_model()
+        if candidate is None:
+            candidate = choose_cavity()
+            source = 'physical_cavity' if candidate is not None else None
+        if candidate is None:
+            narrow_details['status'] = 'peak_unmet'
+            narrow_details['selected_source'] = 'optogpt' if raw is not None else None
+            narrow_details['selected_type'] = 'raw_model_reference' if raw is not None else None
+            if raw is None:
+                raise ValueError('未找到可用的窄带峰形，OptoGPT 和物理腔均无可采用初值')
+            candidate = raw
+        else:
+            narrow_details.update(status='peak_ready', selected_type=source,
+                                  selected_source='physical_cavity' if source == 'physical_cavity' else 'optogpt')
+        verified = audit(candidate)
+        narrow_details['selected'] = peak_diagnostic(verified, peak_fit(verified), 'native')
+        return candidate
+
+    def preserve_interrupted_seed(reason):
+        nonlocal best
+        if narrow_details is not None and narrow_details['status'] == 'selecting':
+            narrow_details['status'] = reason
+        if best is None and raw_audit is not None:
+            best = raw_audit
+            versions.append(version(raw_audit, 'seed', 1))
+            if narrow_details is not None:
+                narrow_details.update(selected_source='optogpt', selected_type='raw_model_reference',
+                                      selected=narrow_details.get('raw_model_reference'))
 
     def run_needle(start, allocation, name, message):
         nonlocal best, needle_status
@@ -232,8 +434,13 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
         with search_phase('seed', seed_budget) as phase:
             checkpoint()
             seed = select_seed()
+            raw_audit = audit(seed) if seed is not None else None
+            phase['stop'] = 'seed_selected' if raw_audit is not None else narrow_details['model_status']
+        if peak is not None:
+            seed = initialize_narrow_seed(seed, raw_audit)
             best = baseline = audit(seed)
-            phase['stop'] = 'seed_selected'
+        else:
+            best = baseline = raw_audit
         versions.append(version(baseline, 'seed', 1))
         publish()
         checkpoint()
@@ -246,7 +453,7 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
             if fit_budget > seed.layer_count:
                 fit = refine_one(seed, target, rules, constraints,
                     settings.model_copy(update={'max_evaluations': fit_budget}), design.seed,
-                    deadline, interrupted, lambda *_: None, simulate=simulate, **search_limits)
+                    deadline, interrupted, lambda *_: None, simulate=simulate, **fit_limits)
                 report = fit.refinement
                 solver_runs = report.get('solver_runs', [])
                 solver_stop = solver_runs[-1]['message'] if solver_runs else None
@@ -297,14 +504,16 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
             status = 'evaluation_limit'
     except SearchStopped as stopped:
         status = str(stopped)
+        preserve_interrupted_seed(status)
     except Exception:
-        if best is not None:
+        preserve_interrupted_seed('failed')
+        if best is not None or narrow_details is not None:
             publish('failed')
         else:
             update(budget=budget(), budget_trace=budget_trace('failed'))
         raise
 
-    if best is not None:
+    if best is not None or narrow_details is not None:
         publish(status)
     else:
         update(budget=budget(), budget_trace=budget_trace(status))

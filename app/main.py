@@ -132,11 +132,12 @@ def cancel_inverse_job(job_id: str) -> dict:
 
 @app.post('/api/long-stack/jobs', status_code=202)
 def create_long_stack_job(request: LongStackJobRequest) -> dict:
-    from app.services.long_stack_service import validate_long_stack
+    from app.services.long_stack_service import requested_narrow_peak, validate_long_stack
 
-    if request.options.seed_source == 'optogpt' and not optogpt_service.model_path.is_file():
-        raise HTTPException(status_code=503, detail='找不到 OptoGPT 权重，可使用正向膜系作为初值')
     try:
+        if (request.options.seed_source == 'optogpt' and not optogpt_service.model_path.is_file()
+                and requested_narrow_peak(request) is None):
+            raise HTTPException(status_code=503, detail='找不到 OptoGPT 权重，可使用正向膜系作为初值')
         validate_long_stack(request)
         return inverse_job_manager.create(request)
     except ValueError as error:

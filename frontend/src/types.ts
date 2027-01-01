@@ -107,7 +107,7 @@ export interface LongStackOptions {
 
 export interface LongStackVersion {
   candidate_id: string; seed_id: string; parent_id: string | null;
-  origin: 'seed' | 'fixed' | 'best'; source: LongStackOptions['seed_source'];
+  origin: 'seed' | 'fixed' | 'best'; source: LongStackOptions['seed_source'] | 'physical_cavity';
   status?: string | null; needle_status?: string | null; evolution_status?: string | null;
   evaluations?: number; evaluation_limit?: number; audits?: number;
 }
@@ -189,6 +189,8 @@ export interface InverseJob {
       sampled_count: number; raw_count: number; unique_count: number;
       duplicate_count: number; verified_count: number; retained_count: number;
       seeds: number[]; temperatures: number[];
+      narrow_peak?: {selected_source: 'optogpt' | 'physical_cavity' | null;
+        status: 'selecting' | 'peak_ready' | 'peak_unmet' | 'cancelled' | 'time_limit'};
     };
   } | null;
 }

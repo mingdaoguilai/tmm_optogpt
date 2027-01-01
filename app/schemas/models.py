@@ -305,7 +305,7 @@ class LongStackVersion(BaseModel):
     seed_id: str
     parent_id: Optional[str] = None
     origin: Literal['seed', 'fixed', 'best']
-    source: Literal['current_stack', 'optogpt']
+    source: Literal['current_stack', 'optogpt', 'physical_cavity']
     status: Optional[str] = None
     needle_status: Optional[str] = None
     evolution_status: Optional[str] = None

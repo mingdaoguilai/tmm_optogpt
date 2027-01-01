@@ -53,6 +53,11 @@ export function InversePage({ mode, onModeChange, longOptions, onLongOptionsChan
   const [stopping, setStopping] = useState(false);
   const longMode = mode === 'long_stack';
   const useModel = !longMode || longOptions.seed_source === 'optogpt';
+  const searchSummary = job?.result?.search_summary;
+  const narrowPeak = searchSummary?.narrow_peak;
+  const narrowPeakMessage = narrowPeak?.status === 'peak_unmet' ? '初值筛选未找到可用窄带峰' :
+    narrowPeak?.selected_source === 'physical_cavity' ? '已切换至物理腔初值' :
+    narrowPeak?.status === 'peak_ready' ? '已选用通过峰形筛选的模型初值' : '';
   const patchLong = (change: Partial<LongStackOptions>) => onLongOptionsChange({...longOptions, ...change});
   const previewPayload = {target, requirements, constraints,
     reference_layers:requirements.completion === 'reference' && referenceLayers.length <= 20 ? referenceLayers : [],
@@ -262,9 +267,10 @@ export function InversePage({ mode, onModeChange, longOptions, onLongOptionsChan
             <div className="job-title"><span>{job.message}</span><strong>{Math.round(job.progress * 100)}%</strong></div>
             <div className="progress-track" role="progressbar" aria-label="搜索进度" aria-valuenow={Math.round(job.progress * 100)}><span style={{ width: `${job.progress * 100}%` }} /></div>
             {job.budget && <p>TMM 求值 {job.budget.used} / {job.budget.limit} · 独立复核 {job.budget.audits} 次</p>}
+            {narrowPeakMessage && <p>{narrowPeakMessage}</p>}
             {!!job.result?.candidates.length && <p>已验证 {job.result.candidates.length} 组 · 在侧栏「候选比较」查看</p>}
-            {job.result?.search_summary && <details><summary>搜索统计</summary><p>随机抽样 {job.result.search_summary.sampled_count} 次 · 总输出 {job.result.search_summary.raw_count} 组 · 重复 {job.result.search_summary.duplicate_count} 组</p></details>}
-            {!!job.result?.candidates.length && <button className="small-button" onClick={() => downloadText('optiforge-search.json', JSON.stringify(job.result, null, 2))}>导出本次搜索</button>}
+            {searchSummary?.sampled_count != null && <details><summary>搜索统计</summary><p>随机抽样 {searchSummary.sampled_count} 次 · 总输出 {searchSummary.raw_count} 组 · 重复 {searchSummary.duplicate_count} 组</p></details>}
+            {job.result && (!!job.result.candidates.length || narrowPeak) && <button className="small-button" onClick={() => downloadText('optiforge-search.json', JSON.stringify(job.result, null, 2))}>导出本次搜索</button>}
           </div>}
         </section>
       </div>
