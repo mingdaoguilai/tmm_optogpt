@@ -5,7 +5,7 @@ from unittest.mock import patch
 import numpy as np
 
 from app.schemas.models import LongStackJobRequest
-from app.services import long_stack_service
+from app.services import checkpoint_topology_service, long_stack_service
 from app.services.evaluation_service import evaluate_candidate
 
 
@@ -25,7 +25,7 @@ def constant_spectrum(grid):
 
 
 class LongStackBudgetTests(unittest.TestCase):
-    def run_case(self, needle_runs, *, strategy='handoff', gradual=True, cancel_continuation=False):
+    def run_case(self, needle_runs, *, strategy='handoff', gradual=True, multi=False, cancel_continuation=False):
         snapshot = {}
         runs = iter(needle_runs)
         allocations = []
@@ -58,12 +58,20 @@ class LongStackBudgetTests(unittest.TestCase):
             consume(simulate_stack, 4)
             return candidate, {'status': 'rolled_back', 'winner': None}
 
+        def fake_topology(candidate, _target, _rules, _constraints, settings, *_args, simulate_stack, **_kwargs):
+            self.assertEqual(len(candidate.simulation.wavelengths_nm), 2801)
+            consume(simulate_stack, min(settings.needle_max_evaluations, 3))
+            return candidate, {'status': 'rolled_back', 'winner': None, 'branches': []}
+
+        job = request(gradual)
+        job.options.checkpoint_multistart = multi
         with patch.object(long_stack_service, 'search_spectrum', side_effect=lambda stack, _: constant_spectrum(stack.grid)), \
              patch.object(long_stack_service, 'evaluate_candidate', side_effect=fake_evaluate), \
              patch.object(long_stack_service, 'refine_one', side_effect=fake_fixed), \
              patch.object(long_stack_service, 'refine_with_needles', side_effect=fake_needle), \
-             patch.object(long_stack_service, 'refine_with_gradual_evolution', side_effect=fake_evolution):
-            status = long_stack_service.run_long_stack(request(gradual), 'budget-case',
+             patch.object(long_stack_service, 'refine_with_gradual_evolution', side_effect=fake_evolution), \
+             patch.object(checkpoint_topology_service, 'refine_with_checkpoint_topology', side_effect=fake_topology):
+            status = long_stack_service.run_long_stack(job, 'budget-case',
                 lambda **changes: snapshot.update(changes), lambda: cancelled, budget_strategy=strategy)
 
         trace = snapshot['result']['budget_trace']
@@ -123,3 +131,12 @@ class LongStackBudgetTests(unittest.TestCase):
         self.assertEqual(evolutions, [])
         self.assertEqual(trace['phases'][-1]['stop'], 'cancelled')
         self.assertEqual((trace['stop_reason'], trace['stop_scope']), ('cancelled', 'job'))
+
+    def test_multistart_runs_from_an_audited_checkpoint_only_after_needle_stall(self):
+        status, trace, needles, evolutions = self.run_case(
+            [('no_descent', 5)], gradual=False, multi=True)
+        self.assertEqual((status, needles, evolutions), ('completed', [49], []))
+        self.assertEqual([(p['stage'], p['used'], p['stop']) for p in trace['phases'][2:]], [
+            ('needle', 5, 'no_descent'), ('checkpoint_multistart', 3, 'rolled_back')])
+        _, trace, _, _ = self.run_case([('target_met', 0)], gradual=False, multi=True)
+        self.assertEqual(trace['phases'][-1]['stage'], 'needle')

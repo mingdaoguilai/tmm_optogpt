@@ -75,6 +75,7 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
     versions = []
     search_summary = None
     narrow_details = None
+    topology_trace = None
     model_proposals = []
     needle_status = evolution_status = None
     stage = 'seed'
@@ -164,6 +165,8 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
             diagnostics = deepcopy(narrow_details)
             diagnostics['best_peak'] = peak_fit(best).as_dict() if best is not None else None
             summary = {**(summary or {}), 'narrow_peak': diagnostics}
+        if topology_trace is not None:
+            summary = {**(summary or {}), 'checkpoint_multistart': topology_trace}
         update(budget=budget(), budget_trace=trace, result={
             'candidates': [entry.model_dump() for entry in visible],
             'target': target.model_dump(), 'model_target': design_snapshot['model_target'],
@@ -183,6 +186,24 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
     def protect(reference, proposed):
         return (compare_audits(audit_metrics(reference), audit_metrics(proposed))['gains_quality']
                 and (peak is None or peak.protects(peak_fit(reference), peak_fit(proposed))))
+
+    def admit(reference, finalists, *, checkpoint_audits=None):
+        eligible = {}
+        fully_compliant = {}
+        for index, finalist in finalists.items():
+            verified = audit(finalist)
+            metrics = audit_metrics(verified)
+            if checkpoint_audits is not None:
+                checkpoint_audits[index] = metrics
+            if (checkpoint_audits is not None and verified.max_violation == 0 and verified.pass_rate == 1
+                    and (peak is None or peak.protects(peak_fit(reference), peak_fit(verified)))):
+                fully_compliant[index] = verified.layer_count
+            if protect(baseline, verified) and protect(best, verified):
+                eligible[index] = metrics
+        if fully_compliant:
+            return min(fully_compliant, key=fully_compliant.get)
+        winner, _ = select_audited_branch(audit_metrics(audit(reference)), eligible)
+        return winner
 
     def peak_fit(candidate):
         simulation = candidate.simulation
@@ -469,9 +490,10 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
         checkpoint()
 
         room = options.max_evaluations - count
-        needle_budget = room // 2 if options.gradual_evolution else room
+        resume_on_stall = options.gradual_evolution or options.checkpoint_multistart
+        needle_budget = room // 2 if resume_on_stall else room
         needle = run_needle(needle_start, needle_budget, 'needle', '针式插层搜索')
-        handoff = options.gradual_evolution and budget_strategy == 'handoff'
+        handoff = resume_on_stall and budget_strategy == 'handoff'
         while handoff and needle_status in NEEDLE_LOCAL_LIMITS and count < options.max_evaluations:
             checkpoint()
             previous_count = count
@@ -480,16 +502,12 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
             if count == previous_count:
                 break
 
-        if (options.gradual_evolution and needle_status in NEEDLE_STALLS and
+        stalled = needle_status in NEEDLE_STALLS
+        if (options.gradual_evolution and stalled and
                 (not handoff or count < options.max_evaluations)):
-            def admit(reference, finalists):
-                audited = {index: audit(finalist) for index, finalist in finalists.items()}
-                eligible = {index: audit_metrics(finalist) for index, finalist in audited.items()
-                            if protect(baseline, finalist) and protect(best, finalist)}
-                winner, _ = select_audited_branch(audit_metrics(audit(reference)), eligible)
-                return winner
-
             room = options.max_evaluations - count
+            if options.checkpoint_multistart and room >= 384:
+                room -= room // 2
             with search_phase('evolution', room) as phase:
                 update(stage=stage, message='针式停滞，尝试渐进演化', budget=budget())
                 checkpoint()
@@ -500,6 +518,32 @@ def run_long_stack(request, job_id, update, cancelled, *, budget_strategy='hando
                 checkpoint()
                 if trace['winner'] is not None:
                     best = audit(evolved)
+            publish()
+        room = options.max_evaluations - count
+        if options.checkpoint_multistart and stalled and room and best.max_violation > 0:
+            from app.services.checkpoint_topology_service import refine_with_checkpoint_topology
+
+            with search_phase('checkpoint_multistart', room) as phase:
+                update(stage=stage, message='从已复核检查点分叉，等额精修不同拓扑', budget=budget())
+                checkpoint_audits = {}
+                branched, topology_trace = refine_with_checkpoint_topology(best, target, rules, constraints,
+                    settings.model_copy(update={'needle_max_evaluations': room, 'max_evaluations': room}),
+                    deadline, interrupted,
+                    select_final=lambda reference, finalists: admit(reference, finalists, checkpoint_audits=checkpoint_audits),
+                    simulate_stack=simulate, selection_grid=selection_grid,
+                    objective_weighting=peak.weighting if peak is not None else None, **search_limits)
+                topology_trace['checkpoint'] = {'layers': [layer.model_dump() for layer in best.layers],
+                                                'audit': audit_metrics(best)}
+                for branch in topology_trace['branches']:
+                    branch['audit'] = checkpoint_audits.get(branch['branch'])
+                phase['stop'] = topology_trace['status']
+                checkpoint()
+                if topology_trace['winner'] is not None:
+                    best = audit(branched)
+            publish()
+            room = options.max_evaluations - count
+            if topology_trace['winner'] is not None and room and best.max_violation > 0:
+                run_needle(branched, room, 'checkpoint_needle', '从复核通过的拓扑继续针式插层')
         if handoff and count == options.max_evaluations:
             status = 'evaluation_limit'
     except SearchStopped as stopped:

@@ -102,7 +102,7 @@ export interface CandidateDesignSnapshot {
 export interface LongStackOptions {
   seed_source: 'current_stack' | 'optogpt';
   max_layers: number; max_total_thickness_nm: number; max_evaluations: number; time_budget_s: number;
-  needle_materials: string[]; gradual_evolution: boolean;
+  needle_materials: string[]; gradual_evolution: boolean; checkpoint_multistart: boolean;
 }
 
 export interface LongStackVersion {

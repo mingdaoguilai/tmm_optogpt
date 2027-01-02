@@ -36,10 +36,11 @@ const draftKey = "optiforge-draft-v2";
 const defaultLongStackOptions: LongStackOptions = {
   seed_source: 'current_stack', max_layers: 50, max_total_thickness_nm: 10000,
   max_evaluations: 6000, time_budget_s: 180, needle_materials: ['SiO2', 'TiO2'], gradual_evolution: true,
+  checkpoint_multistart: false,
 };
 
 function restoreLongStackOptions(saved?: Partial<LongStackOptions> | null): LongStackOptions {
-  const options = {...defaultLongStackOptions, ...saved};
+  const options = {...defaultLongStackOptions, ...saved, checkpoint_multistart: saved?.checkpoint_multistart === true};
   const materials = options.needle_materials;
   if (!['current_stack', 'optogpt'].includes(options.seed_source)
       || !Number.isInteger(options.max_layers) || options.max_layers < 2 || options.max_layers > 50

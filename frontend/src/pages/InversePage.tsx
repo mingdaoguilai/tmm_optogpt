@@ -234,9 +234,17 @@ export function InversePage({ mode, onModeChange, longOptions, onLongOptionsChan
               <label>总厚度上限<NumberField value={longOptions.max_total_thickness_nm} min={0.001} max={1000000} unit="nm" onChange={max_total_thickness_nm=>patchLong({max_total_thickness_nm})} /></label>
               <label>TMM 求值预算<NumberField value={longOptions.max_evaluations} min={100} max={12000} integer onChange={max_evaluations=>patchLong({max_evaluations})} /></label>
               <label>优化时限<NumberField value={longOptions.time_budget_s} min={1} max={3600} unit="秒" onChange={time_budget_s=>patchLong({time_budget_s})} /></label>
-              <label>停滞时的搜索方式<select value={longOptions.gradual_evolution ? 'evolution' : 'off'} onChange={e=>patchLong({gradual_evolution:e.target.value==='evolution'})}>
-                <option value="evolution">尝试渐进演化</option><option value="off">结束搜索</option>
+              <label>停滞后的渐进演化<select value={longOptions.gradual_evolution ? 'evolution' : 'off'} onChange={e=>patchLong({gradual_evolution:e.target.value==='evolution'})}>
+                <option value="evolution">尝试渐进演化</option><option value="off">关闭渐进演化</option>
               </select></label>
+            </div>
+            <div className="inverse-section">
+              <label className="search-check">
+                <input type="checkbox" checked={longOptions.checkpoint_multistart} aria-describedby="checkpoint-multistart-help"
+                  onChange={event => patchLong({checkpoint_multistart: event.target.checked})} />
+                检查点多起点（实验）
+              </label>
+              <p className="search-help" id="checkpoint-multistart-help">仅在针式插层停滞后，从已复核检查点尝试不同膜层结构，并逐个独立复核。</p>
             </div>
             <div className="inverse-section"><NeedleMaterialPicker materials={materials} selected={longOptions.needle_materials} onChange={needle_materials=>patchLong({needle_materials})} /></div>
           </>}

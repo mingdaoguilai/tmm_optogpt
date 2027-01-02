@@ -275,6 +275,7 @@ class LongStackOptions(BaseModel):
     time_budget_s: float = Field(default=180, ge=1, le=3600, allow_inf_nan=False)
     needle_materials: List[str] = Field(default_factory=lambda: ['SiO2', 'TiO2'], min_length=1, max_length=4)
     gradual_evolution: bool = True
+    checkpoint_multistart: bool = False
 
     @field_validator('needle_materials')
     @classmethod
